@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+/data/*
+!/data/.gitkeep
+/models/*
+!/models/.gitkeep
+
+# Local biometric exports and weights
+outputs/
+results/
+exports/
+*.pt
+*.pth
+*.onnx
+Thumbs.db
+desktop.ini
+.DS_Store
