@@ -321,6 +321,30 @@ class Clahe(unittest.TestCase):
         self.assertEqual(apply_clahe(image, mask, 2, [2, 2]).shape, (4, 4))
         self.assertEqual(apply_clahe(image, mask, np.float32(2), (np.int64(2), 2)).shape, (4, 4))
 
+    def test_huge_clip_limit_disables_clipping(self):
+        # clip 1e30 used to overflow the int64 bin limit to a negative value,
+        # which clamped to 1 and gave 32 instead of 255 here.
+        image = np.zeros((4, 4), np.uint8)
+        out = apply_clahe(image, np.zeros((4, 4), bool), 1e30, (1, 1))
+        self.assertTrue((out == 255).all())
+
+    def test_unrepresentable_clip_limit_raises_value_error(self):
+        image = np.zeros((4, 4), np.uint8)
+        for clip in (10**400, -10**400):
+            with self.assertRaises(ValueError):
+                apply_clahe(image, np.zeros((4, 4), bool), clip)
+
+    def test_clip_limits_match_reference(self):
+        # Standard limits are unchanged and limits at or above 256 (where the
+        # cap applies) still match the uncapped exact reference.
+        rng = np.random.default_rng(12)
+        image = rng.integers(0, 256, (16, 16), dtype=np.uint8)
+        image[:8, :8] = 90  # a peaked tile that clipping affects
+        mask = rng.random(image.shape) < 0.2
+        for clip in (0.5, 1, 2.0, 4.0, 40, 255.9, 256, 1e6, 1e30):
+            np.testing.assert_array_equal(apply_clahe(image, mask, clip, (2, 2)),
+                                          reference_clahe(image, mask, clip, (2, 2)))
+
 
 class ContractCompatibility(unittest.TestCase):
     def test_all_damage_types(self):

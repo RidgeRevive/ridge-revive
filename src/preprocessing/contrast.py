@@ -56,8 +56,13 @@ def _validate_clahe_params(clip_limit: float, tile_grid_size: tuple[int, int]) -
         clip_limit, (int, float, np.integer, np.floating)
     ):
         raise TypeError(f"Expected a numeric clip_limit, got {type(clip_limit).__name__}")
-    if not math.isfinite(clip_limit) or clip_limit <= 0:
-        raise ValueError(f"clip_limit must be finite and positive, got {clip_limit}")
+    try:
+        clip_value = float(clip_limit)
+    except OverflowError:
+        # Huge Python ints cannot become floats; avoid echoing their digits.
+        raise ValueError("clip_limit is too large to be represented as a float") from None
+    if not math.isfinite(clip_value) or clip_value <= 0:
+        raise ValueError(f"clip_limit must be finite and positive, got {clip_value}")
     if not isinstance(tile_grid_size, (tuple, list)) or len(tile_grid_size) != 2:
         raise TypeError("Expected tile_grid_size as a (columns, rows) pair")
     for size in tile_grid_size:
@@ -70,6 +75,9 @@ def _validate_clahe_params(clip_limit: float, tile_grid_size: tuple[int, int]) -
 def _tile_luts(histograms: np.ndarray, clip_limit: float) -> np.ndarray:
     """Clip, redistribute and integrate per-tile histograms into uint8 LUTs."""
     counts = histograms.sum(axis=1)
+    # From clip_limit 256 on, the bin limit reaches n and nothing is clipped,
+    # so capping there changes no result but keeps the int64 cast in range.
+    clip_limit = min(clip_limit, float(_LEVELS))
     limits = np.maximum((clip_limit * counts / _LEVELS).astype(np.int64), 1)
 
     clipped = np.maximum(histograms - limits[:, None], 0).sum(axis=1)
