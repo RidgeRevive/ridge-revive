@@ -85,16 +85,22 @@ def _tile_luts(histograms: np.ndarray, clip_limit: float) -> np.ndarray:
     safe_counts = np.maximum(counts, 1)[:, None]
     luts = np.rint(np.cumsum(histograms, axis=1) * 255.0 / safe_counts)
     luts = np.where(counts[:, None] > 0, luts, identity)
-    return np.clip(luts, 0, 255)
+    return np.clip(luts, 0, 255).astype(np.int64)
 
 
-def _interpolation(length: int, tiles: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Neighbouring tile indices and weights along one axis."""
-    position = np.arange(length) * tiles / length - 0.5
-    low = np.floor(position)
-    weight = position - low
-    low = low.astype(np.int64)
-    return np.clip(low, 0, tiles - 1), np.clip(low + 1, 0, tiles - 1), weight
+def _interpolation(length: int, tiles: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Neighbouring tile indices and exact integer weights along one axis.
+
+    Pixel ``p`` sits at tile coordinate ``p * tiles / length - 1/2``, i.e.
+    ``(2 * p * tiles - length) / (2 * length)``. Returns the clamped lower and
+    upper tile indices, the weight numerator of the upper tile and the shared
+    denominator ``2 * length``.
+    """
+    denominator = 2 * length
+    numerator = 2 * np.arange(length, dtype=np.int64) * tiles - length
+    low = numerator // denominator  # floor division, also for negatives
+    weight = numerator - low * denominator
+    return np.clip(low, 0, tiles - 1), np.clip(low + 1, 0, tiles - 1), weight, denominator
 
 
 def apply_clahe(
@@ -119,6 +125,8 @@ def apply_clahe(
 
     Each verified pixel is mapped through the four nearest tile LUTs and
     bilinearly interpolated between tile centres (edge tiles are clamped).
+    The blend uses exact integer arithmetic, so exact .5 results always round
+    half-to-even regardless of tile size.
     A tile without verified pixels falls back to the identity LUT, so it
     leaves intensities unchanged and pulls interpolated neighbours toward
     their original values rather than inventing contrast.
@@ -153,15 +161,25 @@ def apply_clahe(
     luts = _tile_luts(histograms.reshape(rows * columns, _LEVELS), float(clip_limit))
     luts = luts.reshape(rows, columns, _LEVELS)
 
-    y1, y2, wy = _interpolation(height, rows)
-    x1, x2, wx = _interpolation(width, columns)
+    y1, y2, wy, dy = _interpolation(height, rows)
+    x1, x2, wx, dx = _interpolation(width, columns)
     ys, xs = np.nonzero(verified)
     values = image[ys, xs]
     y1, y2, wy = y1[ys], y2[ys], wy[ys]
     x1, x2, wx = x1[xs], x2[xs], wx[xs]
 
-    top = luts[y1, x1, values] * (1 - wx) + luts[y1, x2, values] * wx
-    bottom = luts[y2, x1, values] * (1 - wx) + luts[y2, x2, values] * wx
-    blended = top * (1 - wy) + bottom * wy
-    output[ys, xs] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
+    # Exact integer bilinear blend scaled by dx * dy = 4 * H * W. The largest
+    # numerator is 255 * 4 * H * W, far below the int64 limit for any image.
+    top = luts[y1, x1, values] * (dx - wx) + luts[y1, x2, values] * wx
+    bottom = luts[y2, x1, values] * (dx - wx) + luts[y2, x2, values] * wx
+    blended = top * (dy - wy) + bottom * wy
+    output[ys, xs] = _round_half_even(blended, dx * dy).astype(np.uint8)
     return output
+
+
+def _round_half_even(numerator: np.ndarray, denominator: int) -> np.ndarray:
+    """Round nonnegative ``numerator / denominator`` half-to-even in integers."""
+    quotient, remainder = np.divmod(numerator, denominator)
+    twice = 2 * remainder
+    round_up = (twice > denominator) | ((twice == denominator) & (quotient % 2 == 1))
+    return quotient + round_up

@@ -193,13 +193,36 @@ class Clahe(unittest.TestCase):
                     np.testing.assert_array_equal(out, reference_clahe(image, mask, clip, grid))
 
     def test_matches_reference_uneven_tiles(self):
+        # Non-dyadic weights such as 1/3 and 1/6 must still match exactly.
         rng = np.random.default_rng(6)
-        for (h, w), grid in (((7, 11), (3, 2)), ((5, 13), (4, 3)), ((10, 3), (2, 6))):
-            image = rng.integers(0, 256, (h, w), dtype=np.uint8)
-            mask = rng.random((h, w)) < 0.25
-            diff = np.abs(apply_clahe(image, mask, 2.0, grid).astype(int)
-                          - reference_clahe(image, mask, 2.0, grid))
-            self.assertLessEqual(int(diff.max()), 1)
+        for (h, w), grid in (((7, 11), (3, 2)), ((5, 13), (4, 3)), ((10, 3), (2, 6)),
+                             ((12, 12), (3, 2)), ((18, 4), (4, 4)), ((9, 15), (5, 3))):
+            for _ in range(3):
+                image = rng.integers(0, 256, (h, w), dtype=np.uint8)
+                mask = rng.random((h, w)) < 0.25
+                np.testing.assert_array_equal(apply_clahe(image, mask, 2.0, grid),
+                                              reference_clahe(image, mask, 2.0, grid))
+
+    def test_exact_half_ties_round_to_even(self):
+        # H = 6 with 4 tile rows (rows 0-1, 2, 3-4, 5). Row 4 lies at tile
+        # coordinate 4 * 4 / 6 - 1/2 = 2 + 1/6, so it blends 5/6 of tile 2 with
+        # 1/6 of tile 3; float64 evaluates these weights inexactly. A huge clip
+        # limit disables clipping. Tile 2 (10 pixels, two 10s):
+        # lut2[10] = round(2 * 255 / 10) = 51 and lut2[100] = 255. Tile 3 holds
+        # only 200s, so lut3[10] = lut3[100] = 0. Hence 5/6 * 51 = 42.5 -> 42
+        # and 5/6 * 255 = 212.5 -> 212; float blending gave 43 and 213.
+        image = np.array([[5] * 5] * 3 + [[100] * 5, [10, 10, 100, 100, 100], [200] * 5],
+                         np.uint8)
+        mask = np.zeros(image.shape, bool)
+        out = apply_clahe(image, mask, 1000.0, (1, 4))
+        self.assertEqual(out[4].tolist(), [42, 42, 212, 212, 212])
+        self.assertTrue((out[[0, 1, 2, 3, 5]] == 255).all())
+        np.testing.assert_array_equal(out, reference_clahe(image, mask, 1000.0, (1, 4)))
+        # Excluding pixels of other tiles must not change these tie results.
+        mask[0, :] = True
+        mask[5, :2] = True
+        out = apply_clahe(image, mask, 1000.0, (1, 4))
+        self.assertEqual(out[4].tolist(), [42, 42, 212, 212, 212])
 
     def test_tile_boundaries_and_interpolation(self):
         # Two tiles: dark left, bright right. Tile centres (x = 4 and 12) use
