@@ -29,7 +29,7 @@ are pending. Implement Restorer.restore(request) in src/restoration.
   exclusion_mask is mandatory. True marks unverified or unusable pixels.
   If verification is unavailable everywhere, supply all True.
 - Mark all missing areas in exclusion_mask even with mixed damage. For
-  partial_missing the contract also excludes the damage mask automatically.
+  partial_missing and scratch the contract also excludes the damage mask automatically.
   Unknown or empty localization in that case blocks matching entirely.
 - Return RestorationResult(request, processed_image, additional_exclusions).
   Never synthesize missing ridges. Exclusions accumulate and retain original
@@ -38,3 +38,31 @@ are pending. Implement Restorer.restore(request) in src/restoration.
   original and restored images. True means eligible. Skip matching on ValueError.
   Reject descriptors whose support crosses excluded pixels. Do not zero-fill
   excluded regions and pass the resulting image to an unmasked matcher.
+
+### Handoff rules
+
+1. Owner 2 returns the primary DamageType, Severity, optional bool damage_mask
+   and mandatory bool exclusion_mask covering all known unreliable regions,
+   including secondary scratches and missing areas. If any such damage cannot
+   be localized, exclude the entire image. Never infer an all-clear mask from
+   a missing prediction.
+2. Owner 1 builds RestorationRequest and checks result.request is the same
+   object before displaying or forwarding results. Keep the same coordinates.
+3. Owner 3 must never invent ridges. Propagate exclusions through every filter
+   that reads unverified pixels. Mark every output whose input footprint
+   intersects the current exclusions. For a centered 5x5 square filter dilate
+   by 2 pixels in both axes. Repeat per pass. For global statistics compute
+   them using verified pixels only. Return the accumulated exclusions.
+4. Owner 4 requires the full detector and descriptor footprint inside the
+   eligible region and image bounds. For a square radius r erode eligibility
+   by r with an invalid border. Apply to both images before comparison.
+5. Owner 5 uses the same eligible pixels for before/after quality comparisons.
+   Report coverage and skip scoring if there are no eligible pixels.
+
+### Windows paths
+
+For Unicode paths use pathlib.Path.read_bytes(), np.frombuffer(data, np.uint8)
+and cv2.imdecode(buffer, cv2.IMREAD_GRAYSCALE). Reject empty or failed decodes.
+For export check the success flag from cv2.imencode(".png", image) before
+writing encoded.tobytes() via Path.write_bytes(). Keep raw data and derived
+biometric outputs in ignored directories. Review staged files before pushing.

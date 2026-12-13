@@ -52,7 +52,7 @@ class RestorationRequest:
         damage = self.damage_mask
         if damage is not None:
             damage = _snapshot(damage, np.bool_, image.shape)
-        if self.damage_type == DamageType.PARTIAL_MISSING:
+        if self.damage_type in (DamageType.PARTIAL_MISSING, DamageType.SCRATCH):
             if damage is None or not damage.any():
                 excluded = np.ones_like(excluded)
             else:
@@ -69,6 +69,8 @@ class RestorationResult:
     exclusion_mask: Mask
 
     def __post_init__(self):
+        if not isinstance(self.request, RestorationRequest):
+            raise TypeError("Expected a RestorationRequest")
         original = self.request.image
         image = _snapshot(self.restored, np.uint8, original.shape)
         extra = _snapshot(self.exclusion_mask, np.bool_, original.shape)

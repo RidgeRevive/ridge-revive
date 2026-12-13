@@ -45,3 +45,40 @@ class Contracts(unittest.TestCase):
     def test_labels(self):
         with self.assertRaises(ValueError):
             RestorationRequest(self.img, D.CLEAN, S.SEVERE, None, self.mask)
+
+    def test_scratch_keeps_original_and_prior_exclusions(self):
+        damage = self.mask.copy()
+        damage[0, 0] = True
+        self.mask[1, 1] = True
+        req = RestorationRequest(self.img, D.SCRATCH, S.MILD, damage, self.mask)
+        result = RestorationResult(req, self.img + 55, np.zeros_like(self.mask))
+        np.testing.assert_array_equal(result.exclusion_mask, damage | self.mask)
+        self.assertEqual(result.restored[0, 0], 0)
+        self.assertEqual(result.restored[1, 1], 0)
+        self.assertEqual(result.restored[2, 2], 55)
+
+    def test_unknown_scratch_blocks_matching(self):
+        for damage in (None, self.mask):
+            req = RestorationRequest(self.img, D.SCRATCH, S.MILD, damage, self.mask)
+            with self.assertRaises(ValueError):
+                RestorationResult(req, self.img, self.mask).matching_mask()
+
+    def test_invalid_request(self):
+        from types import SimpleNamespace
+        fake = SimpleNamespace(image=self.img, exclusion_mask=self.mask)
+        with self.assertRaises(TypeError):
+            RestorationResult(fake, self.img, self.mask)
+
+    def test_snapshots(self):
+        damage = self.mask.copy()
+        req = RestorationRequest(self.img, D.NOISE, S.MILD, damage, self.mask)
+        processed = self.img.copy()
+        extra = self.mask.copy()
+        result = RestorationResult(req, processed, extra)
+        for source, stored in ((self.img, req.image), (damage, req.damage_mask),
+                               (self.mask, req.exclusion_mask), (processed, result.restored),
+                               (extra, result.exclusion_mask)):
+            source[:] = 1
+            self.assertFalse(stored.any())
+            with self.assertRaises(ValueError):
+                stored[0, 0] = 1
