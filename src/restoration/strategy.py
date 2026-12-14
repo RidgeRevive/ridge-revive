@@ -7,9 +7,8 @@ import numpy as np
 
 from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, Severity
 from src.preprocessing.normalization import normalize_image
-from src.restoration.filters import gaussian_filter, median_filter
 from src.restoration.gabor import estimate_orientation, gabor_band
-from src.restoration.morphology import erode_mask
+from src.restoration.noise import _no_new_saturation, restore_noise
 
 
 _MARGIN = 16  # gray levels kept free at both ends by contrast correction
@@ -28,22 +27,10 @@ _EPSILON = 1e-6
 Policy = Callable[[RestorationRequest, Mask, Mask], tuple[Gray, Mask]]
 
 
-def _no_new_saturation(image: Gray, values: np.ndarray) -> Gray:
-    """Round and clip, keeping 0 and 255 only where the input had them."""
-    low = (image != 0).astype(np.float64)
-    high = np.where(image == 255, 255.0, 254.0)
-    return np.clip(np.rint(values), low, high).astype(np.uint8)
-
-
 def _noise(request: RestorationRequest, foreground: Mask, target: Mask,
-           *, sigma: float | None) -> tuple[Gray, Mask]:
+           *, level: int) -> tuple[Gray, Mask]:
     # Background blocks filtering but does not become a matching exclusion.
-    if sigma is None:
-        filtered, excluded = median_filter(request.image, request.exclusion_mask, 3)
-    else:
-        filtered, excluded = gaussian_filter(request.image, request.exclusion_mask, 3, sigma)
-    supported = target & erode_mask(foreground, 3)
-    return np.where(supported, filtered, request.image), excluded
+    return restore_noise(request.image, request.exclusion_mask, foreground, target, level)
 
 
 def _contrast(request: RestorationRequest, foreground: Mask, target: Mask,
@@ -130,8 +117,8 @@ def _blur(request: RestorationRequest, foreground: Mask, target: Mask,
 def select_strategy(request: RestorationRequest) -> Policy | None:
     """Select one pass. Clean, scratched and missing regions need no edits.
 
-    Noise uses increasingly strong 3x3 smoothing, switching to a median
-    for severe outliers. Contrast and blur increase the correction from
+    Noise first removes detected impulses, then smooths only where the
+    estimated risk clearly drops; severity caps the strongest smoother. Contrast and blur increase the correction from
     one third to full strength without relaxing evidence requirements;
     blur amplifies the supported ridge band where the pattern is band-limited.
     """
@@ -140,7 +127,7 @@ def select_strategy(request: RestorationRequest) -> Policy | None:
         return None
     level = (Severity.MILD, Severity.MODERATE, Severity.SEVERE).index(request.severity)
     if kind == DamageType.NOISE:
-        return partial(_noise, sigma=(0.55, 0.8, None)[level])
+        return partial(_noise, level=level)
     strength = (level + 1) / 3
     if kind == DamageType.LOW_CONTRAST:
         return partial(_contrast, strength=strength)

@@ -8,7 +8,7 @@ from src.common.contracts import (
 )
 from src.preprocessing import to_grayscale
 from src.restoration import AdaptiveRestorer
-from src.restoration.filters import gaussian_filter, median_filter
+from src.restoration.filters import gaussian_filter
 
 
 LEVELS = (S.MILD, S.MODERATE, S.SEVERE)
@@ -86,19 +86,22 @@ class AdaptiveRestorationTests(unittest.TestCase):
                 else:
                     self.assertLess(np.abs(out - self.clean).mean(),
                                     np.abs(self.noisy - self.clean).mean())
-            self.assertEqual(len(set(changes)), 3)
             if kind != D.NOISE:
+                # Noise filtering follows the measured noise, not only the
+                # label: one image may get the same filter at two levels.
+                self.assertEqual(len(set(changes)), 3)
                 self.assertTrue(np.all(np.diff(changes) > 0))
 
-    def test_noise_uses_one_conservative_pass(self):
-        for level, function, params in (
-            (S.MILD, gaussian_filter, (3, 0.55)),
-            (S.MODERATE, gaussian_filter, (3, 0.8)),
-            (S.SEVERE, median_filter, (3,)),
-        ):
-            req = self.request(D.NOISE, level)
-            expected, _ = function(req.image, self.empty, *params)
-            np.testing.assert_array_equal(self.restorer.restore(req).restored, expected)
+    def test_noise_selection_follows_the_evidence(self):
+        # Gaussian noise of sigma 16: smoothing is chosen at every level and
+        # never more than the severity allows (mild: Gaussian 0.55 only).
+        for level in LEVELS:
+            out = self.restorer.restore(self.request(D.NOISE, level)).restored
+            self.assertLess(np.abs(out - self.clean).mean(),
+                            0.8 * np.abs(self.noisy - self.clean).mean())
+        expected, _ = gaussian_filter(self.noisy, self.empty, 3, 0.55)
+        np.testing.assert_array_equal(
+            self.restorer.restore(self.request(D.NOISE, S.MILD)).restored, expected)
 
     def test_local_propagation_and_excluded_intensity_invariance(self):
         damage = self.x >= 60
@@ -256,11 +259,17 @@ class AuditRegressionTests(unittest.TestCase):
             with self.subTest(case=case):
                 out = self.restorer.restore(req).restored
                 np.testing.assert_array_equal(out[gap], image[gap])
-                self.assertTrue((out[~gap] != image[~gap]).any())
+                # Light noise may be left alone when smoothing would cost
+                # more ridge detail than it removes; it must never worsen.
+                self.assertLessEqual(np.abs(out[~gap] - clean[~gap]).mean(),
+                                     np.abs(image[~gap] - clean[~gap]).mean())
 
     def test_noise_keeps_short_gaps_in_every_orientation(self):
         # Regression: 5-7 pixel diagonal gaps were filled with ridges (93 of
-        # these 240 cases). Denoising elsewhere must still reduce the error.
+        # these 240 cases). Denoising elsewhere must never raise the error and
+        # must reduce it overall; light noise may be left alone when the
+        # risk estimate predicts too small a gain.
+        before = after = 0.0
         for case in range(240):
             rng = np.random.default_rng(50_000 + case)
             kind = ("horizontal", "vertical", "diagonal", "curved")[case % 4]
@@ -276,8 +285,11 @@ class AuditRegressionTests(unittest.TestCase):
             with self.subTest(case=case, kind=kind):
                 out = self.restorer.restore(req).restored
                 np.testing.assert_array_equal(out[gap], image[gap])
-                self.assertLess(np.abs(out[~gap] - clean[~gap]).mean(),
-                                np.abs(image[~gap] - clean[~gap]).mean())
+                self.assertLessEqual(np.abs(out[~gap] - clean[~gap]).mean(),
+                                     np.abs(image[~gap] - clean[~gap]).mean())
+            before += np.abs(image[~gap] - clean[~gap]).mean()
+            after += np.abs(out[~gap] - clean[~gap]).mean()
+        self.assertLess(after, 0.8 * before)
 
     def saturated_case(self, rng, value, kind, length, width):
         """High-amplitude noisy ridges (noise clips at 0/255) and a gap."""
