@@ -106,15 +106,24 @@ def _orientation_field(
                              borderType=cv2.BORDER_REPLICATE)
 
     gxx, gyy, gxy = window_sum(gx * gx), window_sum(gy * gy), window_sum(gx * gy)
+    del gx, gy
     invalid = expand_exclusion_mask(gradient_invalid, window)
 
     # Doubled-angle averaging: the dominant gradient (wave) direction.
-    wave = np.mod(0.5 * np.arctan2(2.0 * gxy, gxx - gyy), np.pi)
-    energy = gxx + gyy
-    coherence = np.zeros_like(energy)
-    np.divide(np.hypot(gxx - gyy, 2.0 * gxy), energy, out=coherence,
-              where=energy > _ENERGY_EPSILON)
-    coherence = np.clip(coherence, 0.0, 1.0)
+    gxy *= 2.0
+    difference = gxx - gyy
+    wave = np.arctan2(gxy, difference)
+    wave *= 0.5
+    np.mod(wave, np.pi, out=wave)
+    energy = gxx
+    energy += gyy
+    del gyy
+    coherence = np.hypot(difference, gxy)
+    del difference, gxy
+    textured = energy > _ENERGY_EPSILON
+    np.divide(coherence, energy, out=coherence, where=textured)
+    coherence[~textured] = 0.0
+    np.clip(coherence, 0.0, 1.0, out=coherence)
     coherence[invalid] = 0.0
     return wave, coherence, invalid
 
@@ -399,9 +408,9 @@ def _gabor_terms(
     wave, coherence, _ = _orientation_field(work, unusable, window)
     candidates = ~blocked & (coherence >= coherence_min)
 
-    response = np.zeros(image.shape, np.float64)
+    del coherence
     if not candidates.any():
-        return response, candidates, work, accumulated
+        return np.zeros(image.shape, np.float64), candidates, work, accumulated
 
     def box(values: np.ndarray, side: int) -> np.ndarray:
         return cv2.boxFilter(values, cv2.CV_64F, (side, side), normalize=True,
@@ -415,32 +424,52 @@ def _gabor_terms(
     support = size + period_window - 1
     signal_energy = np.maximum(box(work * work, support) - box(work, support) ** 2, 0.0)
     bins = np.rint(wave / (np.pi / count)).astype(np.int64) % count
+    del wave
+    # Candidates grouped by orientation bin; each bin's filters run on the
+    # whole image (identical borders), but only its own pixels are kept.
+    # Band energy and repetition are stored per candidate, not per pixel.
+    ys, xs = np.nonzero(candidates)
+    order = np.argsort(bins[ys, xs], kind="stable")
+    indices, starts = np.unique(bins[ys[order], xs[order]], return_index=True)
     even_response = np.zeros_like(work)
-    band_energy = np.zeros_like(work)
-    repetition = np.zeros_like(work)
-    for index in np.unique(bins[candidates]):
-        selected = candidates & (bins == index)
+    band_energy = np.zeros(ys.size)
+    repetition = np.zeros(ys.size)
+    for index, start, stop in zip(indices, starts, [*starts[1:], ys.size]):
+        group = order[start:stop]
+        y, x = ys[group], xs[group]
         even_kernel, odd_kernel = pairs[index]
         even = cv2.filter2D(work, cv2.CV_64F, even_kernel, borderType=cv2.BORDER_REPLICATE)
-        odd = cv2.filter2D(work, cv2.CV_64F, odd_kernel, borderType=cv2.BORDER_REPLICATE)
-        energy = box(even * even + odd * odd, period_window)
+        power = cv2.filter2D(work, cv2.CV_64F, odd_kernel, borderType=cv2.BORDER_REPLICATE)
+        power *= power
+        power += even * even
+        even_response[y, x] = even[y, x]
+        del even
+        energy = box(power, period_window)
+        del power
         theta = index * np.pi / count
         dx, dy = wavelength * math.cos(theta), wavelength * math.sin(theta)
-        neighbours = np.stack([_shifted(energy, -dx, -dy), energy, _shifted(energy, dx, dy)])
-        uniformity = np.zeros_like(work)
-        np.divide(neighbours.min(axis=0), neighbours.max(axis=0), out=uniformity,
-                  where=neighbours.max(axis=0) > _ENERGY_EPSILON)
-        even_response[selected] = even[selected]
-        band_energy[selected] = energy[selected]
-        repetition[selected] = uniformity[selected]
+        centre = energy[y, x]
+        before = _shifted(energy, -dx, -dy)[y, x]
+        after = _shifted(energy, dx, dy)[y, x]
+        del energy
+        lowest = np.minimum(np.minimum(before, centre), after)
+        highest = np.maximum(np.maximum(before, centre), after)
+        uniformity = np.zeros_like(centre)
+        np.divide(lowest, highest, out=uniformity, where=highest > _ENERGY_EPSILON)
+        band_energy[group] = centre
+        repetition[group] = uniformity
 
-    periodicity = np.zeros_like(work)
-    np.divide(band_energy, 2.0 * signal_energy, out=periodicity,
-              where=signal_energy > _ENERGY_EPSILON)
-    enhance = (candidates & (periodicity >= periodicity_min)
-               & (repetition >= _MIN_REPETITION) & (signal_energy > _ENERGY_EPSILON))
+    signal = signal_energy[ys, xs]
+    periodicity = np.zeros(ys.size)
+    np.divide(band_energy, 2.0 * signal, out=periodicity, where=signal > _ENERGY_EPSILON)
+    passed = ((periodicity >= periodicity_min) & (repetition >= _MIN_REPETITION)
+              & (signal > _ENERGY_EPSILON))
+    del band_energy, repetition, periodicity, signal, order
+    enhance = np.zeros_like(candidates)
+    enhance[ys[passed], xs[passed]] = True
+    del ys, xs, passed
     if not enhance.any():
-        return response, enhance, local_mean, accumulated
+        return np.zeros(image.shape, np.float64), enhance, local_mean, accumulated
 
     radius = support // 2 + math.ceil(wavelength)
     enhance = _supported_cycles(
@@ -448,6 +477,7 @@ def _gabor_terms(
     )
     enhance = _local_structure(work, enhance, bins, count, size, wavelength)
     amplitude = np.sqrt(2.0 * signal_energy[enhance])
+    response = np.zeros(image.shape, np.float64)
     response[enhance] = np.clip(even_response[enhance], -amplitude, amplitude)
     return response, enhance, local_mean, accumulated
 

@@ -141,15 +141,26 @@ def _block_level(values: np.ndarray, sample: Mask) -> float:
     blocks where the estimator cancels it give the noise alone. With too
     few blocks the global median is used.
     """
-    estimates = []
+    # Blocks as rows: unsampled entries sort last as +inf, so each sampled
+    # block's median is its middle sorted value, or the mean of the two.
     height, width = values.shape
-    for y in range(0, height, _NOISE_BLOCK):
-        for x in range(0, width, _NOISE_BLOCK):
-            inside = sample[y:y + _NOISE_BLOCK, x:x + _NOISE_BLOCK]
-            if np.count_nonzero(inside) >= _MIN_SAMPLES:
-                estimates.append(np.median(values[y:y + _NOISE_BLOCK, x:x + _NOISE_BLOCK][inside]))
-    if len(estimates) < _MIN_NOISE_BLOCKS:
+    rows, cols = -(-height // _NOISE_BLOCK), -(-width // _NOISE_BLOCK)
+    padded = np.full((rows * _NOISE_BLOCK, cols * _NOISE_BLOCK), np.inf)
+    np.copyto(padded[:height, :width], values, where=sample)
+    inside = np.zeros(padded.shape, bool)
+    inside[:height, :width] = sample
+    counts = inside.reshape(rows, _NOISE_BLOCK, cols, _NOISE_BLOCK).sum(axis=(1, 3))
+    kept = counts >= _MIN_SAMPLES
+    if np.count_nonzero(kept) < _MIN_NOISE_BLOCKS:
         return float(np.median(values[sample]))
+    blocks = padded.reshape(rows, _NOISE_BLOCK, cols, _NOISE_BLOCK).swapaxes(1, 2)[kept]
+    blocks = blocks.reshape(-1, _NOISE_BLOCK * _NOISE_BLOCK)
+    counts = counts[kept]
+    blocks.sort(axis=1)
+    rows = np.arange(counts.size)
+    upper = blocks[rows, counts // 2]
+    lower = blocks[rows, (counts - 1) // 2]
+    estimates = np.where(counts % 2 == 1, upper, (lower + upper) / 2)
     return float(np.percentile(estimates, _NOISE_PERCENTILE))
 
 
@@ -167,9 +178,16 @@ def _bilinear(values: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     fx, fy = x - x0, y - y0
     cols = np.clip(x0, 0, width - 1), np.clip(x0 + 1, 0, width - 1)
     rows = np.clip(y0, 0, height - 1), np.clip(y0 + 1, 0, height - 1)
-    top = values[rows[0], cols[0]] * (1 - fx) + values[rows[0], cols[1]] * fx
-    bottom = values[rows[1], cols[0]] * (1 - fx) + values[rows[1], cols[1]] * fx
-    return top * (1 - fy) + bottom * fy
+    del x0, y0
+    top = values[rows[0], cols[0]] * (1 - fx)
+    top += values[rows[0], cols[1]] * fx
+    bottom = values[rows[1], cols[0]] * (1 - fx)
+    bottom += values[rows[1], cols[1]] * fx
+    del rows, cols, fx
+    top *= 1 - fy
+    bottom *= fy
+    top += bottom
+    return top
 
 
 def _along_ridge_sigma(image: Gray, exclusion_mask: Mask, sample: Mask) -> float | None:
@@ -186,6 +204,7 @@ def _along_ridge_sigma(image: Gray, exclusion_mask: Mask, sample: Mask) -> float
         return None
     ys, xs = np.nonzero(usable)
     dx, dy = _ALONG * np.cos(ridge[ys, xs]), _ALONG * np.sin(ridge[ys, xs])
+    del ridge, coherence, invalid
     work = image.astype(np.float64)
     total = -2.0 * work[ys, xs]
     for sign in (-1.0, 1.0):
@@ -264,11 +283,13 @@ def _median_divergence(image: Gray, filtered: Gray) -> np.ndarray:
     tied = footprint == filtered
     divergence = np.where(image == filtered, 1.0 / np.maximum(tied.sum(axis=0), 1), 0.0)
     height, width = image.shape
-    index = _footprint(np.arange(height * width).reshape(image.shape))
     border = np.zeros(image.shape, bool)
     border[[0, -1], :] = border[:, [0, -1]] = True
     for y, x in zip(*np.nonzero(border & (image == filtered))):
-        sources = index[:, y, x][tied[:, y, x]]
+        # Flat index of the pixel each replicated footprint sample copies.
+        rows = np.clip(y + np.arange(-1, 2), 0, height - 1)
+        cols = np.clip(x + np.arange(-1, 2), 0, width - 1)
+        sources = (rows[:, None] * width + cols[None, :]).ravel()[tied[:, y, x]]
         blocks = Counter(sources.tolist())
         copies = blocks.pop(y * width + x)
         rank = 5 - int(np.count_nonzero(footprint[:, y, x] < filtered[y, x]))

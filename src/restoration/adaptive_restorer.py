@@ -50,53 +50,74 @@ def _flat_runs(image: Gray, excluded: Mask) -> Mask:
     itself, so saturated gaps are protected like mid-gray ones. Excluded
     samples never support a run.
     """
-    runs = np.zeros_like(excluded)
+    # C order, whatever the input layout: protected pixels are written
+    # through ravel(), which is a view only for a C-contiguous array.
+    runs = np.zeros(excluded.shape, bool)
+    height, width = image.shape
     bridge = np.ones((3, 3), np.uint8)
-    verified = max(int((~excluded).sum()), 1)
-    for level in np.unique(image[~excluded]):
-        members = ((image == level) & ~excluded).astype(np.uint8)
-        dense = members.sum() > _DENSE_LEVEL * verified
-        factor = _DENSE_FACTOR if dense else 1
-        count, pieces, stats, _ = cv2.connectedComponentsWithStats(members, connectivity=8)
-        large = stats[:, cv2.CC_STAT_AREA] >= _MIN_FLAT_RUN
-        large[0] = False
-        solid = large[pieces]
-        runs |= solid
+    # Group verified pixels by level once; each level is then processed on
+    # its own members and the bounding box around them (two pixels wider,
+    # the largest neighbourhood read below), not on the whole image.
+    verified_pixels = np.flatnonzero(~excluded)
+    values = image.ravel()[verified_pixels]
+    by_level = verified_pixels[np.argsort(values, kind="stable")]
+    counts = np.bincount(values, minlength=256)
+    ends = np.cumsum(counts)
+    verified = max(verified_pixels.size, 1)
+    for level in np.flatnonzero(counts):
+        flat = by_level[ends[level] - counts[level]:ends[level]]
+        ys, xs = np.divmod(flat, width)
+        top, left = max(int(ys.min()) - 2, 0), max(int(xs.min()) - 2, 0)
+        ys, xs = ys - top, xs - left
+        members = np.zeros((min(int(ys.max()) + top + 3, height) - top,
+                            min(int(xs.max()) + left + 3, width) - left), np.uint8)
+        members[ys, xs] = 1
+        factor = _DENSE_FACTOR if flat.size > _DENSE_LEVEL * verified else 1
+        count, pieces = cv2.connectedComponents(members, connectivity=8)
+        piece = pieces[ys, xs]
+        solid = np.bincount(piece, minlength=count)[piece] >= _MIN_FLAT_RUN
         count, labels = cv2.connectedComponents(cv2.dilate(members, bridge), connectivity=8)
-        sizes = np.bincount(labels[members != 0], minlength=count)
-        large = sizes >= factor * _MIN_FLAT_CLUSTER
-        large[0] = False
-        clustered = large[labels] & (members != 0)
+        label = labels[ys, xs]
+        clustered = np.bincount(label, minlength=count)[label] >= factor * _MIN_FLAT_CLUSTER
+        protected = solid
         if clustered.any():
             # A cluster protects its pieces that continue a chain, and the
             # end dots of dotted chains: pieces beside a chained dot that
             # is not part of a solid run.
-            linked = np.zeros(pieces.max() + 1, bool)
-            linked[pieces[_chained(members, clustered)]] = True
-            linked[0] = False
-            chained = clustered & linked[pieces]
-            dots = cv2.dilate((chained & ~solid).astype(np.uint8), np.ones((5, 5), np.uint8))
-            linked[pieces[clustered & (dots != 0)]] = True
-            linked[0] = False
-            runs |= clustered & linked[pieces]
+            linked = np.zeros(piece.max() + 1, bool)
+            cy, cx = ys[clustered], xs[clustered]
+            linked[piece[clustered][_chained(members, cy, cx)]] = True
+            chained = clustered & linked[piece]
+            dots = np.zeros(members.shape, np.uint8)
+            dots[ys[chained & ~solid], xs[chained & ~solid]] = 1
+            near = _within(dots, cy, cx, 2)
+            linked[piece[clustered][near]] = True
+            protected = solid | (clustered & linked[piece])
+        runs.ravel()[flat[protected]] = True
     return runs
 
 
-def _chained(members: np.ndarray, candidates: Mask) -> Mask:
-    """Candidates with same-level partners on opposite sides within distance 2.
+def _within(raster: np.ndarray, ys: np.ndarray, xs: np.ndarray, radius: int) -> np.ndarray:
+    """Whether ``raster`` is nonzero within Chebyshev ``radius`` of each point."""
+    padded = np.pad(raster != 0, radius)
+    found = np.zeros(ys.size, bool)
+    for dy, dx in np.ndindex(2 * radius + 1, 2 * radius + 1):
+        found |= padded[ys + dy, xs + dx]
+    return found
+
+
+def _chained(members: np.ndarray, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
+    """Points with same-level partners on opposite sides within distance 2.
 
     Dots and pieces of a gap continue a chain, so some member of every
     piece has partners on two opposite sides. A sample beside a run (an
     impulse sharing the gap's level) has partners on one side only, so
     chaining it into the cluster no longer protects it.
     """
-    ys, xs = np.nonzero(candidates)
     padded = np.pad(members != 0, 2)
     present = np.stack([padded[ys + 2 + dy, xs + 2 + dx] for dy, dx in _OFFSETS], axis=1)
     pairs = present.astype(np.float32) @ _OPPOSITE  # opposite partners per offset
-    chained = np.zeros(members.shape, bool)
-    chained[ys, xs] = (pairs * present).any(axis=1)
-    return chained
+    return (pairs * present).any(axis=1)
 
 
 class AdaptiveRestorer:

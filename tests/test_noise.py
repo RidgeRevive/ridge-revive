@@ -287,6 +287,37 @@ class Phase8AAuditTests(unittest.TestCase):
         runs = adaptive_restorer._flat_runs(image, np.zeros(image.shape, bool))
         self.assertTrue(runs[24, 4:44:2].all())
 
+    def test_flat_runs_ignore_memory_layout(self):
+        # Fortran-order masks dropped every protected run: the result was
+        # written through ravel(), which copies non-C-contiguous arrays.
+        rng = np.random.default_rng(10)
+        base = ridges(rng, size=96)
+        base[30, 10:70] = 0
+        base[60, 8:80:2] = 255
+        base[10:40, 50] = 17
+        excluded = np.zeros(base.shape, bool)
+        excluded[70:90, 20:60] = True
+        excluded[30, 40:45] = True
+        layouts = {
+            "c": lambda a: np.ascontiguousarray(a),
+            "fortran": lambda a: np.asfortranarray(a),
+            "reversed": lambda a: np.ascontiguousarray(a[::-1, ::-1])[::-1, ::-1],
+            "strided": lambda a: np.repeat(np.repeat(a, 2, 0), 3, 1)[::2, ::3],
+            "transposed": lambda a: np.ascontiguousarray(a.T).T,
+        }
+        expected = adaptive_restorer._flat_runs(base.copy(), excluded.copy())
+        self.assertTrue(expected[30, 10:40].all())
+        self.assertTrue(expected[60, 8:80:2].all())
+        for image_layout, image_view in layouts.items():
+            for mask_layout, mask_view in layouts.items():
+                image, mask = image_view(base), mask_view(excluded)
+                np.testing.assert_array_equal(image, base)
+                np.testing.assert_array_equal(mask, excluded)
+                with self.subTest(image=image_layout, mask=mask_layout):
+                    runs = adaptive_restorer._flat_runs(image, mask)
+                    self.assertEqual(runs.dtype, np.bool_)
+                    np.testing.assert_array_equal(runs, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
