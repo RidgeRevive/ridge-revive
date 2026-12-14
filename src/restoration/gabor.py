@@ -346,6 +346,112 @@ def _local_structure(
     return evidence
 
 
+def _gabor_terms(
+    image: Gray,
+    exclusion_mask: Mask,
+    foreground: Mask | None = None,
+    kernel_size: int = 17,
+    sigma: float = 4.0,
+    wavelength: float = 9.0,
+    gamma: float = 1.0,
+    orientation_window: int = 15,
+    coherence_threshold: float = 0.5,
+    num_orientations: int = 16,
+    periodicity_window: int | None = None,
+    periodicity_threshold: float = 0.35,
+) -> tuple[np.ndarray, Mask, np.ndarray, Mask]:
+    """Clipped matched response, enhance mask, local mean and exclusions."""
+    unusable = _unusable_pixels(image, exclusion_mask, foreground)
+    window = _odd_size(orientation_window, "orientation_window")
+    size, sigma, wavelength, gamma = _validated_gabor_params(kernel_size, sigma, wavelength, gamma)
+    if periodicity_window is None:
+        period_window = 2 * math.ceil(wavelength) + 1
+    else:
+        period_window = _odd_size(periodicity_window, "periodicity_window")
+    coherence_min = _number(coherence_threshold, "coherence_threshold")
+    if not 0 <= coherence_min <= 1:
+        raise ValueError(f"coherence_threshold must be in [0, 1], got {coherence_min}")
+    periodicity_min = _number(periodicity_threshold, "periodicity_threshold")
+    if not 0 <= periodicity_min <= 1:
+        raise ValueError(f"periodicity_threshold must be in [0, 1], got {periodicity_min}")
+    if isinstance(num_orientations, (bool, np.bool_)) or not isinstance(
+        num_orientations, (int, np.integer)
+    ):
+        raise TypeError(f"Expected an integer num_orientations, got {type(num_orientations).__name__}")
+    if num_orientations < 1:
+        raise ValueError(f"num_orientations must be positive, got {num_orientations}")
+    count = int(num_orientations)
+    pairs = [_gabor_pair(i * np.pi / count, size, sigma, wavelength, gamma) for i in range(count)]
+
+    # The repetition check samples band energy one wavelength away along the
+    # wave direction (bilinear, so up to ceil(wavelength) pixels per axis).
+    shift_window = 2 * math.ceil(wavelength) + 1
+
+    def propagate(mask: np.ndarray) -> np.ndarray:
+        orientation = expand_exclusion_mask(expand_exclusion_mask(mask, 3), window)
+        filtering = expand_exclusion_mask(expand_exclusion_mask(mask, size), period_window)
+        return orientation | expand_exclusion_mask(filtering, shift_window)
+
+    accumulated = propagate(exclusion_mask)
+    blocked = propagate(unusable)
+
+    work = np.where(unusable, 0.0, image.astype(np.float64))
+    wave, coherence, _ = _orientation_field(work, unusable, window)
+    candidates = ~blocked & (coherence >= coherence_min)
+
+    response = np.zeros(image.shape, np.float64)
+    if not candidates.any():
+        return response, candidates, work, accumulated
+
+    def box(values: np.ndarray, side: int) -> np.ndarray:
+        return cv2.boxFilter(values, cv2.CV_64F, (side, side), normalize=True,
+                             borderType=cv2.BORDER_REPLICATE)
+
+    period_side = int(wavelength) | 1
+    local_mean = (box(work, size) + box(work, period_side)) * 0.5
+    # Variance over every pixel the band energy reads (radius
+    # size // 2 + period_window // 2), so a distant edge seen by the Gabor
+    # filters is also counted in the denominator.
+    support = size + period_window - 1
+    signal_energy = np.maximum(box(work * work, support) - box(work, support) ** 2, 0.0)
+    bins = np.rint(wave / (np.pi / count)).astype(np.int64) % count
+    even_response = np.zeros_like(work)
+    band_energy = np.zeros_like(work)
+    repetition = np.zeros_like(work)
+    for index in np.unique(bins[candidates]):
+        selected = candidates & (bins == index)
+        even_kernel, odd_kernel = pairs[index]
+        even = cv2.filter2D(work, cv2.CV_64F, even_kernel, borderType=cv2.BORDER_REPLICATE)
+        odd = cv2.filter2D(work, cv2.CV_64F, odd_kernel, borderType=cv2.BORDER_REPLICATE)
+        energy = box(even * even + odd * odd, period_window)
+        theta = index * np.pi / count
+        dx, dy = wavelength * math.cos(theta), wavelength * math.sin(theta)
+        neighbours = np.stack([_shifted(energy, -dx, -dy), energy, _shifted(energy, dx, dy)])
+        uniformity = np.zeros_like(work)
+        np.divide(neighbours.min(axis=0), neighbours.max(axis=0), out=uniformity,
+                  where=neighbours.max(axis=0) > _ENERGY_EPSILON)
+        even_response[selected] = even[selected]
+        band_energy[selected] = energy[selected]
+        repetition[selected] = uniformity[selected]
+
+    periodicity = np.zeros_like(work)
+    np.divide(band_energy, 2.0 * signal_energy, out=periodicity,
+              where=signal_energy > _ENERGY_EPSILON)
+    enhance = (candidates & (periodicity >= periodicity_min)
+               & (repetition >= _MIN_REPETITION) & (signal_energy > _ENERGY_EPSILON))
+    if not enhance.any():
+        return response, enhance, local_mean, accumulated
+
+    radius = support // 2 + math.ceil(wavelength)
+    enhance = _supported_cycles(
+        work, enhance, bins, count, wavelength, local_mean, signal_energy, radius
+    )
+    enhance = _local_structure(work, enhance, bins, count, size, wavelength)
+    amplitude = np.sqrt(2.0 * signal_energy[enhance])
+    response[enhance] = np.clip(even_response[enhance], -amplitude, amplitude)
+    return response, enhance, local_mean, accumulated
+
+
 def gabor_enhance(
     image: Gray,
     exclusion_mask: Mask,
@@ -404,100 +510,48 @@ def gabor_enhance(
     Raises:
         TypeError, ValueError: for invalid images, masks or parameters.
     """
-    unusable = _unusable_pixels(image, exclusion_mask, foreground)
-    window = _odd_size(orientation_window, "orientation_window")
-    size, sigma, wavelength, gamma = _validated_gabor_params(kernel_size, sigma, wavelength, gamma)
-    if periodicity_window is None:
-        period_window = 2 * math.ceil(wavelength) + 1
-    else:
-        period_window = _odd_size(periodicity_window, "periodicity_window")
-    coherence_min = _number(coherence_threshold, "coherence_threshold")
-    if not 0 <= coherence_min <= 1:
-        raise ValueError(f"coherence_threshold must be in [0, 1], got {coherence_min}")
-    periodicity_min = _number(periodicity_threshold, "periodicity_threshold")
-    if not 0 <= periodicity_min <= 1:
-        raise ValueError(f"periodicity_threshold must be in [0, 1], got {periodicity_min}")
-    if isinstance(num_orientations, (bool, np.bool_)) or not isinstance(
-        num_orientations, (int, np.integer)
-    ):
-        raise TypeError(f"Expected an integer num_orientations, got {type(num_orientations).__name__}")
-    if num_orientations < 1:
-        raise ValueError(f"num_orientations must be positive, got {num_orientations}")
-    count = int(num_orientations)
-    pairs = [_gabor_pair(i * np.pi / count, size, sigma, wavelength, gamma) for i in range(count)]
-
-    # The repetition check samples band energy one wavelength away along the
-    # wave direction (bilinear, so up to ceil(wavelength) pixels per axis).
-    shift_window = 2 * math.ceil(wavelength) + 1
-
-    def propagate(mask: np.ndarray) -> np.ndarray:
-        orientation = expand_exclusion_mask(expand_exclusion_mask(mask, 3), window)
-        filtering = expand_exclusion_mask(expand_exclusion_mask(mask, size), period_window)
-        return orientation | expand_exclusion_mask(filtering, shift_window)
-
-    accumulated = propagate(exclusion_mask)
-    blocked = propagate(unusable)
-
-    work = np.where(unusable, 0.0, image.astype(np.float64))
-    wave, coherence, _ = _orientation_field(work, unusable, window)
-    candidates = ~blocked & (coherence >= coherence_min)
-
-    output = image.copy()
-    if not candidates.any():
-        return output, accumulated
-
-    def box(values: np.ndarray, side: int) -> np.ndarray:
-        return cv2.boxFilter(values, cv2.CV_64F, (side, side), normalize=True,
-                             borderType=cv2.BORDER_REPLICATE)
-
-    period_side = int(wavelength) | 1
-    local_mean = (box(work, size) + box(work, period_side)) * 0.5
-    # Variance over every pixel the band energy reads (radius
-    # size // 2 + period_window // 2), so a distant edge seen by the Gabor
-    # filters is also counted in the denominator.
-    support = size + period_window - 1
-    signal_energy = np.maximum(box(work * work, support) - box(work, support) ** 2, 0.0)
-    bins = np.rint(wave / (np.pi / count)).astype(np.int64) % count
-    even_response = np.zeros_like(work)
-    band_energy = np.zeros_like(work)
-    repetition = np.zeros_like(work)
-    for index in np.unique(bins[candidates]):
-        selected = candidates & (bins == index)
-        even_kernel, odd_kernel = pairs[index]
-        even = cv2.filter2D(work, cv2.CV_64F, even_kernel, borderType=cv2.BORDER_REPLICATE)
-        odd = cv2.filter2D(work, cv2.CV_64F, odd_kernel, borderType=cv2.BORDER_REPLICATE)
-        energy = box(even * even + odd * odd, period_window)
-        theta = index * np.pi / count
-        dx, dy = wavelength * math.cos(theta), wavelength * math.sin(theta)
-        neighbours = np.stack([_shifted(energy, -dx, -dy), energy, _shifted(energy, dx, dy)])
-        uniformity = np.zeros_like(work)
-        np.divide(neighbours.min(axis=0), neighbours.max(axis=0), out=uniformity,
-                  where=neighbours.max(axis=0) > _ENERGY_EPSILON)
-        even_response[selected] = even[selected]
-        band_energy[selected] = energy[selected]
-        repetition[selected] = uniformity[selected]
-
-    periodicity = np.zeros_like(work)
-    np.divide(band_energy, 2.0 * signal_energy, out=periodicity,
-              where=signal_energy > _ENERGY_EPSILON)
-    enhance = (candidates & (periodicity >= periodicity_min)
-               & (repetition >= _MIN_REPETITION) & (signal_energy > _ENERGY_EPSILON))
-    if not enhance.any():
-        return output, accumulated
-
-    radius = support // 2 + math.ceil(wavelength)
-    enhance = _supported_cycles(
-        work, enhance, bins, count, wavelength, local_mean, signal_energy, radius
+    response, enhance, local_mean, accumulated = _gabor_terms(
+        image, exclusion_mask, foreground, kernel_size, sigma, wavelength, gamma,
+        orientation_window, coherence_threshold, num_orientations, periodicity_window,
+        periodicity_threshold,
     )
-    enhance = _local_structure(work, enhance, bins, count, size, wavelength)
-    amplitude = np.sqrt(2.0 * signal_energy[enhance])
-    response = np.clip(even_response[enhance], -amplitude, amplitude)
+    return _compose(image, response, enhance, local_mean, int(kernel_size)), accumulated
+
+
+def _compose(image: Gray, response: np.ndarray, enhance: Mask, local_mean: np.ndarray,
+             size: int) -> Gray:
+    """Local mean plus response, clamped to the observed kernel range."""
+    output = image.copy()
+    if not enhance.any():
+        return output
     footprint = np.ones((size, size), np.uint8)
     low = cv2.erode(image, footprint)[enhance]
     high = cv2.dilate(image, footprint)[enhance]
     original = image[enhance]
     low = np.maximum(low, (original != 0).astype(np.uint8))
     high = np.minimum(high, np.where(original == 255, 255, 254))
-    values = np.clip(np.rint(local_mean[enhance] + response), low, high)
+    values = np.clip(np.rint(local_mean[enhance] + response[enhance]), low, high)
     output[enhance] = values.astype(np.uint8)
-    return output, accumulated
+    return output
+
+
+def gabor_band(
+    image: Gray,
+    exclusion_mask: Mask,
+    foreground: Mask | None = None,
+    **params,
+) -> tuple[np.ndarray, Mask, Gray, Mask]:
+    """Matched ridge band and the ``gabor_enhance`` result from one pass.
+
+    Returns ``(band, supported, enhanced, accumulated_exclusion_mask)``.
+    ``band`` is the float64 even Gabor response clipped to the local
+    amplitude where ``supported`` (every evidence test passed) and 0
+    elsewhere; ``enhanced`` equals ``gabor_enhance`` output. Neither depends
+    on excluded or background values. Adding a multiple of ``band`` scales
+    the ridge oscillation without touching the local mean or off-band
+    detail. Parameters and exclusions match ``gabor_enhance``.
+    """
+    response, enhance, local_mean, accumulated = _gabor_terms(
+        image, exclusion_mask, foreground, **params)
+    size = int(params.get("kernel_size", 17))
+    return response, enhance, _compose(image, response, enhance, local_mean, size), accumulated

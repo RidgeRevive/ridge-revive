@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from src.common.contracts import DamageType as D, Severity as S, RestorationRequest, RestorationResult
-from src.restoration.gabor import estimate_orientation, gabor_enhance, gabor_kernel
+from src.restoration.gabor import estimate_orientation, gabor_band, gabor_enhance, gabor_kernel
 
 
 def wave_pattern(wave_deg, size=64, wavelength=9.0, amplitude=60.0):
@@ -421,6 +421,23 @@ class GaborEnhance(unittest.TestCase):
                 gabor_enhance(image, mask, **kwargs)
         with self.assertRaises(ValueError):
             estimate_orientation(image, mask, window_size=4)
+
+    def test_band_matches_enhancement_and_ignores_excluded_values(self):
+        noisy = noisy_pattern(30, 9.0, 20, 3)[1]
+        mask = np.zeros(noisy.shape, bool)
+        mask[40:46, 50:56] = True
+        band, supported, enhanced, excluded = gabor_band(noisy, mask)
+        expected, expected_mask = gabor_enhance(noisy, mask)
+        np.testing.assert_array_equal(enhanced, expected)
+        np.testing.assert_array_equal(excluded, expected_mask)
+        self.assertTrue(supported.any())
+        self.assertFalse((supported & excluded).any())
+        self.assertTrue((band[~supported] == 0).all())
+        altered = noisy.copy()
+        altered[mask] = 255 - altered[mask]
+        band2, supported2, _, _ = gabor_band(altered, mask)
+        np.testing.assert_array_equal(supported2, supported)
+        np.testing.assert_array_equal(band2, band)
 
     def test_contract_compatibility(self):
         damage = np.zeros(self.image.shape, bool)
