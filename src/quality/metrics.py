@@ -1,0 +1,130 @@
+"""Mask-aware image quality metrics for before/after restoration comparison.
+
+Every metric takes an ``eligible`` bool (H, W) mask where True marks pixels
+that may be scored (use ``RestorationResult.matching_mask()``). Filters that
+read a neighbourhood only count pixels whose whole footprint lies inside the
+eligible region and the image, so excluded or unverified pixels never leak
+into a score. Use the same mask for the before and after images.
+
+All functions raise ``ValueError`` when no pixel is left to score; callers
+report coverage and skip scoring in that case.
+"""
+import math
+
+import cv2
+import numpy as np
+from skimage.metrics import structural_similarity
+
+from src.common.contracts import Gray, Mask
+
+_SSIM_WIN = 7
+_CLARITY_SIGMA = 2.0
+
+
+def _validate(image: np.ndarray, eligible: np.ndarray) -> None:
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
+        raise TypeError("Expected image as a uint8 NumPy array")
+    if image.ndim != 2 or image.size == 0:
+        raise ValueError(f"Expected a nonempty 2D (H, W) image, got shape {image.shape}")
+    if not isinstance(eligible, np.ndarray) or eligible.dtype != np.bool_:
+        raise TypeError("Expected eligible mask as a bool NumPy array (use mask != 0)")
+    if eligible.shape != image.shape:
+        raise ValueError(
+            f"eligible shape {eligible.shape} does not match image shape {image.shape}"
+        )
+
+
+def footprint_mask(eligible: Mask, radius: int) -> Mask:
+    """Pixels whose (2r+1) x (2r+1) neighbourhood is fully eligible and in bounds."""
+    if radius <= 0:
+        return eligible.copy()
+    kernel = np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)
+    eroded = cv2.erode(
+        eligible.astype(np.uint8), kernel,
+        borderType=cv2.BORDER_CONSTANT, borderValue=0,
+    )
+    return eroded.astype(bool)
+
+
+def _scored(values: np.ndarray, region: Mask, name: str) -> np.ndarray:
+    if not region.any():
+        raise ValueError(f"No eligible pixels left to compute {name}")
+    return values[region]
+
+
+def coverage(eligible: Mask) -> float:
+    """Fraction of the image that is eligible for scoring (0-1)."""
+    return float(eligible.mean())
+
+
+def sharpness(image: Gray, eligible: Mask) -> float:
+    """Variance of the 3x3 Laplacian over eligible pixels. Higher is sharper."""
+    _validate(image, eligible)
+    lap = cv2.Laplacian(image.astype(np.float64), cv2.CV_64F, ksize=1)
+    return float(np.var(_scored(lap, footprint_mask(eligible, 1), "sharpness")))
+
+
+def contrast(image: Gray, eligible: Mask) -> float:
+    """RMS contrast: standard deviation of eligible intensities / 255 (0-~0.5)."""
+    _validate(image, eligible)
+    values = _scored(image, eligible, "contrast").astype(np.float64)
+    return float(values.std() / 255.0)
+
+
+def noise_sigma(image: Gray, eligible: Mask) -> float:
+    """Estimated Gaussian noise standard deviation in gray levels (Immerkaer 1996).
+
+    Lower is cleaner. Fingerprint ridges add some response, so compare values
+    between images of the same finger rather than reading them as absolute.
+    """
+    _validate(image, eligible)
+    kernel = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float64)
+    response = cv2.filter2D(image.astype(np.float64), cv2.CV_64F, kernel)
+    values = np.abs(_scored(response, footprint_mask(eligible, 1), "noise"))
+    return float(math.sqrt(math.pi / 2.0) * values.mean() / 6.0)
+
+
+def ridge_clarity(image: Gray, eligible: Mask) -> float:
+    """Mean orientation coherence of the structure tensor (0-1).
+
+    Clear, parallel ridges give values near 1; noise, blur or smudges push it
+    towards 0. Flat areas with no gradient count as 0.
+    """
+    _validate(image, eligible)
+    img = image.astype(np.float64)
+    gx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=3)
+    blur = lambda a: cv2.GaussianBlur(a, (0, 0), _CLARITY_SIGMA)
+    gxx, gyy, gxy = blur(gx * gx), blur(gy * gy), blur(gx * gy)
+    energy = gxx + gyy
+    with np.errstate(divide="ignore", invalid="ignore"):
+        coherence = np.sqrt((gxx - gyy) ** 2 + 4.0 * gxy ** 2) / energy
+    coherence = np.where(energy > 1e-9, coherence, 0.0)
+    # Sobel (1) plus the Gaussian window (~3 sigma) must stay inside the region.
+    radius = 1 + int(math.ceil(3 * _CLARITY_SIGMA))
+    return float(_scored(coherence, footprint_mask(eligible, radius), "ridge clarity").mean())
+
+
+def _check_pair(reference: Gray, image: Gray, eligible: Mask) -> None:
+    _validate(reference, eligible)
+    _validate(image, eligible)
+
+
+def psnr(reference: Gray, image: Gray, eligible: Mask) -> float:
+    """Peak signal-to-noise ratio in dB against a clean reference. inf if identical."""
+    _check_pair(reference, image, eligible)
+    diff = reference.astype(np.float64) - image.astype(np.float64)
+    mse = float(np.mean(_scored(diff, eligible, "PSNR") ** 2))
+    return math.inf if mse == 0.0 else 10.0 * math.log10(255.0 ** 2 / mse)
+
+
+def ssim(reference: Gray, image: Gray, eligible: Mask) -> float:
+    """Mean SSIM (-1 to 1) over pixels whose 7x7 window is fully eligible."""
+    _check_pair(reference, image, eligible)
+    if min(image.shape) < _SSIM_WIN:
+        raise ValueError(f"SSIM needs an image of at least {_SSIM_WIN}x{_SSIM_WIN}")
+    _, ssim_map = structural_similarity(
+        reference, image, win_size=_SSIM_WIN, data_range=255, full=True,
+    )
+    region = footprint_mask(eligible, _SSIM_WIN // 2)
+    return float(_scored(ssim_map, region, "SSIM").mean())
