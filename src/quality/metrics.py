@@ -84,13 +84,16 @@ def noise_sigma(image: Gray, eligible: Mask) -> float:
     return float(math.sqrt(math.pi / 2.0) * values.mean() / 6.0)
 
 
-def ridge_clarity(image: Gray, eligible: Mask) -> float:
-    """Mean orientation coherence of the structure tensor (0-1).
+# Sobel (1) plus the Gaussian window (~3 sigma) must stay inside the region.
+CLARITY_RADIUS = 1 + int(math.ceil(3 * _CLARITY_SIGMA))
 
-    Clear, parallel ridges give values near 1; noise, blur or smudges push it
-    towards 0. Flat areas with no gradient count as 0.
+
+def coherence_map(image: Gray) -> np.ndarray:
+    """Per-pixel orientation coherence of the structure tensor (0-1).
+
+    Only values whose ``CLARITY_RADIUS`` footprint is fully eligible are
+    trustworthy; mask with ``footprint_mask(eligible, CLARITY_RADIUS)``.
     """
-    _validate(image, eligible)
     img = image.astype(np.float64)
     gx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=3)
     gy = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=3)
@@ -99,10 +102,18 @@ def ridge_clarity(image: Gray, eligible: Mask) -> float:
     energy = gxx + gyy
     with np.errstate(divide="ignore", invalid="ignore"):
         coherence = np.sqrt((gxx - gyy) ** 2 + 4.0 * gxy ** 2) / energy
-    coherence = np.where(energy > 1e-9, coherence, 0.0)
-    # Sobel (1) plus the Gaussian window (~3 sigma) must stay inside the region.
-    radius = 1 + int(math.ceil(3 * _CLARITY_SIGMA))
-    return float(_scored(coherence, footprint_mask(eligible, radius), "ridge clarity").mean())
+    return np.where(energy > 1e-9, coherence, 0.0)
+
+
+def ridge_clarity(image: Gray, eligible: Mask) -> float:
+    """Mean orientation coherence of the structure tensor (0-1).
+
+    Clear, parallel ridges give values near 1; noise, blur or smudges push it
+    towards 0. Flat areas with no gradient count as 0.
+    """
+    _validate(image, eligible)
+    region = footprint_mask(eligible, CLARITY_RADIUS)
+    return float(_scored(coherence_map(image), region, "ridge clarity").mean())
 
 
 def _check_pair(reference: Gray, image: Gray, eligible: Mask) -> None:
