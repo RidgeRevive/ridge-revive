@@ -55,7 +55,7 @@ class MinutiaeTests(unittest.TestCase):
         self.assertTrue(all(p.kind == MinutiaType.ENDING for p in points))
 
     def test_short_spur(self):
-        self.image[40, 20:61] = self.image[40:43, 40] = 10
+        self.image[40, 20:61] = self.image[40:42, 40] = 10
         self.assertEqual([p.x for p in self.detect()[0].minutiae], [20, 60])
 
     def test_border_and_exclusions_cannot_create_endings(self):
@@ -66,17 +66,19 @@ class MinutiaeTests(unittest.TestCase):
             for output in self.detect():
                 self.assertIsNone(output.skip_reason)
                 self.assertEqual(output.minutiae, ())
-                self.assertFalse(output.centers[40, 28])
-                self.assertTrue(output.centers[40, 29])
+                self.assertFalse(output.centers[40, 27])
+                self.assertTrue(output.centers[40, 28])
 
     def test_unverified_corner_rejects_one_tip(self):
         self.image[40, 20:61] = 10
-        self.extra[32, 12] = True
+        self.extra[33, 13] = True
         for output in self.detect():
             self.assertEqual([p.x for p in output.minutiae], [60])
 
     def test_skips_and_empty_detection_are_distinct(self):
-        self.image[40, 20:23] = 10
+        # A closed ridge has no endings or forks.
+        self.image[20:61, [20, 60]] = 10
+        self.image[[20, 60], 20:61] = 10
         before, after = self.detect(np.full_like(self.image, 200))
         self.assertIsNone(before.skip_reason)
         self.assertEqual(before.minutiae, ())
@@ -84,3 +86,32 @@ class MinutiaeTests(unittest.TestCase):
         for item in self.detect(kind=DamageType.PARTIAL_MISSING):
             self.assertTrue(item.skip_reason)
             self.assertEqual(item.minutiae, ())
+
+    def test_trace_length_filters_short_lines(self):
+        self.image[40, 30:35] = 10
+        request = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, self.excluded)
+        result = RestorationResult(request, self.image, self.extra)
+        for steps in (2, 3, 4, 5):
+            for output in extract_minutiae_pair(result, steps=steps):
+                self.assertEqual(len(output.minutiae), 2 if steps <= 4 else 0)
+
+    def test_every_trace_requires_verified_corners_on_both_images(self):
+        self.image[40, 20:61] = 10
+        request = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, self.excluded)
+        for steps in (2, 3, 4, 5):
+            for margin in (0, 1):
+                mask = self.extra.copy()
+                distance = 5 + steps + margin
+                mask[40-distance, 20-distance] = True
+                result = RestorationResult(request, self.image, mask)
+                a, b = extract_minutiae_pair(result, steps=steps)
+                self.assertIs(a.centers, b.centers)
+                self.assertEqual(a.minutiae, b.minutiae)
+                self.assertEqual([p.x for p in a.minutiae], [20, 60] if margin else [60])
+
+    def test_invalid_trace_length(self):
+        request = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, self.excluded)
+        result = RestorationResult(request, self.image, self.extra)
+        for steps in (True, 0, -1, 1, 2.5):
+            with self.assertRaises(ValueError):
+                extract_minutiae_pair(result, steps=steps)
