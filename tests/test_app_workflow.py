@@ -1,0 +1,289 @@
+"""Mask editing, the real restoration worker and PDF export in the workspace."""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt, QThreadPool
+from PySide6.QtTest import QTest
+
+from src.app.application import create_application
+from src.app.main_window import MainWindow
+from src.app.pages.command_center import _frozen
+from src.app.state import ModuleAvailability
+from src.app.text import TEXT
+from src.app.widgets.mask_editor import DAMAGE, MaskEditorDialog
+from src.common.contracts import DamageType
+from src.integration import Availability, save_png
+from tests.test_matching import finger, impression
+
+
+def ridges(seed: int = 0) -> np.ndarray:
+    yy, xx = np.mgrid[-1:1:120j, -1:1:100j]
+    noise = np.random.default_rng(seed).normal(0, 18, xx.shape)
+    return np.clip(128+60*np.sin(xx*28+yy*6)+noise, 0, 255).astype(np.uint8)
+
+
+class MaskEditorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application([])
+
+    def test_starts_from_the_current_masks_and_paints_only_what_the_user_marks(self):
+        image = ridges()
+        excluded = np.ones(image.shape, bool)
+        dialog = MaskEditorDialog(image, excluded, None, damage_needed=False)
+        try:
+            self.assertTrue(dialog.exclusion_mask.all())
+            self.assertIsNone(dialog.damage_mask)
+            dialog.show()
+            self.app.processEvents()
+            canvas = dialog.canvas
+            center = canvas.image_rect().center()
+            QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=center.toPoint())
+            verified = ~dialog.exclusion_mask
+            self.assertTrue(verified.any())
+            self.assertFalse(verified.all())
+            canvas.tool = DAMAGE
+            QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=(center+QPointF(10, 10)).toPoint())
+            self.assertTrue(dialog.damage_mask.any())
+            canvas.fill_verified(True)
+            self.assertFalse(dialog.exclusion_mask.any())
+            canvas.clear_damage()
+            self.assertIsNone(dialog.damage_mask)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+
+class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_application([])
+
+    def setUp(self):
+        self.window = MainWindow(ModuleAvailability(restoration=Availability.AVAILABLE,
+                                                    quality=Availability.AVAILABLE,
+                                                    features=Availability.AVAILABLE,
+                                                    matching=Availability.AVAILABLE))
+        self.window.clock.set_reduced(True)
+        self.window.show()
+        self.app.processEvents()
+        self.page = self.window.command_center
+        self.viewport = self.page.viewport_panel.viewport
+        self.controls = self.page.controls
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+
+    def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(10000)
+        self.app.processEvents()
+        self.window.close()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.temp.cleanup()
+
+    def wait(self, condition, timeout=30.0):
+        deadline = time.monotonic()+timeout
+        while not condition() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.app.processEvents()
+        return condition()
+
+    def verify_everything(self, image):
+        self.viewport.set_image(image)
+        self.app.processEvents()
+        self.controls.damage.setCurrentIndex(self.controls.damage.findData(DamageType.NOISE))
+        self.app.processEvents()
+        self.assertFalse(self.controls.restore_button.isEnabled())
+        self.viewport.exclusion_mask = _frozen(np.zeros(image.shape, bool))
+        self.controls.set_source(self.viewport.original_image, exclusion_mask=self.viewport.exclusion_mask)
+        self.page._prepare_request()
+        self.assertTrue(self.controls.restore_button.isEnabled())
+
+    def test_export_waits_for_a_real_result(self):
+        self.viewport.set_image(ridges())
+        self.app.processEvents()
+        self.assertFalse(self.page.viewport_panel.export_button.isEnabled())
+        self.assertFalse(self.page.write_pdf(str(self.folder/"none.pdf"), "side_by_side"))
+        self.assertFalse((self.folder/"none.pdf").exists())
+
+    def test_restoration_runs_and_both_pdf_layouts_export(self):
+        image = ridges()
+        self.verify_everything(image)
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        result = self.page.integration_result
+        self.assertIsNotNone(result)
+        np.testing.assert_array_equal(result.restoration.request.image, image)
+        self.assertIs(self.viewport.restoration_result, result.restoration)
+        self.assertTrue(self.page.viewport_panel.export_button.isEnabled())
+        self.assertTrue(self.page.viewport_panel.compare_button.isEnabled())
+        # The quality page shows the same result, including both heatmaps.
+        page = self.window.quality_page
+        self.assertIs(page.result, result)
+        self.assertIsNotNone(result.heatmaps)
+        self.assertTrue(page.before_view.has_image and page.after_view.has_image)
+        score_before, score_after, _ = page.cells["score"]
+        self.assertEqual(score_before.text(), f"{result.quality.before.score:.1f}")
+        self.assertEqual(score_after.text(), f"{result.quality.after.score:.1f}")
+        # Denoising lowers Laplacian sharpness; the page explains that.
+        dropped = (result.quality.after.sharpness < result.quality.before.sharpness
+                   and result.quality.after.noise_sigma < result.quality.before.noise_sigma)
+        self.assertEqual(page.sharpness_note.isVisibleTo(page), dropped)
+        # Minutiae from the same run reach the page, on both images.
+        comparison = self.page.features.comparison
+        self.assertIsNotNone(comparison, self.page.features.message)
+        self.assertEqual(page.before_minutiae.marker_count, len(comparison.before.detected))
+        self.assertEqual(page.after_minutiae.marker_count, len(comparison.after.detected))
+        self.assertGreater(page.after_minutiae.marker_count, 0)
+        endings = sum(point.kind.value == "ending" for point in comparison.after.detected)
+        self.assertEqual(page.feature_cells["endings"][1].text(), f"{endings:,}")
+        self.assertEqual(page.feature_cells["descriptors"][0].text(),
+                         f"{comparison.before.descriptor_count:,}")
+        self.window.navigation.buttons["quality"].click()
+        self.app.processEvents()
+        self.assertTrue(page.content.isVisible())
+        page.tabs["features_title"].click()
+        self.app.processEvents()
+        self.assertTrue(page.after_minutiae.isVisible())
+        for layout in ("side_by_side", "restored_only"):
+            path = self.folder/f"{layout}.pdf"
+            self.assertTrue(self.page.write_pdf(str(path), layout))
+            self.assertEqual(path.read_bytes()[:5], b"%PDF-")
+
+    def test_result_for_a_replaced_source_is_discarded(self):
+        self.verify_everything(ridges())
+        self.controls.restore_button.click()
+        self.viewport.set_image(ridges(seed=1))
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        self.assertIsNone(self.page.integration_result)
+        self.assertIsNone(self.viewport.restoration_result)
+        self.assertIsNone(self.window.quality_page.result)
+        self.assertIsNone(self.page.features)
+        self.assertEqual(self.window.quality_page.before_minutiae.marker_count, 0)
+
+    def test_restoration_page_reports_exactly_what_changed(self):
+        image = ridges()
+        self.verify_everything(image)
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        restoration = self.page.integration_result.restoration
+        page = self.window.restoration_page
+        self.assertIs(page.result, self.page.integration_result)
+        self.window.navigation.buttons["restoration"].click()
+        self.app.processEvents()
+        self.assertTrue(page.content.isVisible())
+        difference = np.abs(restoration.restored.astype(int) - image.astype(int))
+        changed = int(np.count_nonzero(difference))
+        added = int(np.count_nonzero(restoration.exclusion_mask & ~restoration.request.exclusion_mask))
+        self.assertGreater(changed, 0)
+        self.assertEqual(page.summary.changed, changed)
+        self.assertEqual(page.summary.max_change, int(difference.max()))
+        self.assertAlmostEqual(page.summary.mean_change, difference[difference > 0].mean())
+        self.assertEqual(page.summary.added_exclusions, added)
+        self.assertEqual(page.summary.verified_after,
+                         int(np.count_nonzero(~restoration.exclusion_mask)))
+        self.assertTrue(page.values["changed"].text().startswith(f"{changed:,} ("))
+        self.assertEqual(page.method.text(), TEXT["restoration_method_noise"])
+        from src.app.pages.restoration_page import difference_overlay, exclusions_overlay
+        overlay = difference_overlay(restoration)
+        self.assertTrue((overlay[difference == 0] == 0).all())
+        self.assertTrue((overlay[difference > 0].sum(axis=1) > 0).any())
+        np.testing.assert_array_equal(exclusions_overlay(restoration)[~restoration.exclusion_mask],
+                                      np.repeat(image[~restoration.exclusion_mask][:, None], 3, axis=1))
+        page.tabs["restoration_tab_difference"].click()
+        self.assertTrue(page.difference_view.isVisible())
+        # A new source empties the page instead of showing an old result.
+        self.viewport.set_image(ridges(seed=2))
+        self.app.processEvents()
+        self.assertIsNone(page.result)
+        self.assertTrue(page.empty_card.isVisible())
+
+    def test_scratch_without_edits_is_reported_as_unchanged(self):
+        from src.app.pages.restoration_page import summarize
+        from src.common.contracts import RestorationRequest, RestorationResult, Severity
+        image = ridges()
+        damage = np.zeros(image.shape, bool)
+        damage[40:50, :] = True
+        request = RestorationRequest(image, DamageType.SCRATCH, Severity.MILD, damage,
+                                     np.zeros(image.shape, bool))
+        summary = summarize(RestorationResult(request, image, np.zeros(image.shape, bool)))
+        self.assertEqual(summary.changed, 0)
+        self.assertIsNone(summary.mean_change)
+        self.assertEqual(summary.excluded_by_request, int(damage.sum()))
+        self.assertEqual(summary.verified_after, image.size - int(damage.sum()))
+
+    # Matching reuses the workspace result and a verified reference.
+    def restore(self, image):
+        self.verify_everything(image)
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        self.assertIsNotNone(self.page.features.comparison)
+
+    def test_matching_waits_for_a_result_and_a_verified_reference(self):
+        matching = self.window.matching_page
+        self.assertIn("matching", self.window.page_registry)
+        self.assertFalse(matching.run_button.isEnabled())
+        self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
+        self.restore(impression(finger(3), 3, 10, (5, 4), noise=40))
+        self.assertEqual(matching.status.text(), TEXT["matching_need_reference"])
+        path = self.folder/"reference.png"
+        save_png(path, finger(3))
+        self.assertTrue(matching.load_reference(str(path)))
+        # A new reference is unverified until its area is marked.
+        self.assertTrue(matching.reference_exclusion.all())
+        self.assertFalse(matching.run_button.isEnabled())
+        self.assertFalse(matching.start_match())
+        self.assertFalse(matching.load_reference(str(self.folder/"missing.png")))
+
+    def test_matching_reports_both_sides_and_retires_stale_results(self):
+        matching = self.window.matching_page
+        self.restore(impression(finger(3), 3, 10, (5, 4), noise=40))
+        matching.set_reference(finger(3))
+        matching.set_reference_exclusion(np.zeros(finger(3).shape, bool))
+        self.assertTrue(matching.run_button.isEnabled())
+        self.assertTrue(matching.start_match())
+        self.assertTrue(self.wait(lambda: not matching.running))
+        outcome = matching.outcome
+        self.assertIsNotNone(outcome)
+        after = outcome.match.after
+        self.assertFalse(after.skipped)
+        self.assertEqual(matching.cells["matched"][1].text(), f"{after.matched:,}")
+        self.assertEqual(matching.cells["score"][1].text(), f"{after.score:.3f}")
+        self.assertEqual(matching.pair_view.pair_count, after.matched)
+        # The probe was turned 10 degrees and moved (5, 4) px about its center.
+        self.assertAlmostEqual(float(matching.cells["rotation"][1].text().rstrip("°")), 10, delta=2)
+        self.assertAlmostEqual(float(matching.cells["shift"][1].text().split()[0]), np.hypot(5, 4), delta=2)
+        matching.side_buttons["before"].click()
+        self.assertEqual(matching.pair_view.pair_count, outcome.match.before.matched)
+        self.window.navigation.buttons["matching"].click()
+        self.app.processEvents()
+        self.assertTrue(matching.results_card.isVisible())
+        self.assertEqual(self.window.header.title.text(), TEXT["matching"])
+        # Changing the reference mask retires the result instead of relabelling it.
+        excluded = np.zeros(finger(3).shape, bool)
+        excluded[:, :40] = True
+        matching.set_reference_exclusion(excluded)
+        self.assertIsNone(matching.outcome)
+        self.assertEqual(matching.cells["matched"][1].text(), "—")
+        # So does a new workspace source.
+        self.assertTrue(matching.start_match())
+        self.viewport.set_image(ridges(seed=4))
+        self.app.processEvents()
+        self.assertTrue(self.wait(lambda: QThreadPool.globalInstance().activeThreadCount() == 0))
+        self.assertIsNone(matching.outcome)
+        self.assertFalse(matching.running)
+        self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
+
+    def test_quality_notes_point_to_the_matching_page(self):
+        self.restore(ridges())
+        notes = self.window.quality_page.notes.text()
+        self.assertIn(TEXT["matching_quality_note"], notes)
+        self.assertNotIn("no matcher is integrated", notes)
+
+
+if __name__ == "__main__":
+    unittest.main()
