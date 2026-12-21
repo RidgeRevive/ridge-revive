@@ -55,6 +55,10 @@ _MIN_COHERENCE = 0.5
 # A smoother must predict at least this fraction of the identity risk.
 _MAX_RISK_RATIO = 0.9
 _TIE_MARGIN = 0.02  # of the identity risk; SURE is a noisy estimate
+# Upper bound on how much more ridge leakage one part of a print can show
+# than another: undamaged leak over the damaged region's own leak spans
+# about 0.45-1.6 (10th-90th percentile) on prints with 2.7-3.8 px ridges.
+_LEAK_MARGIN = 2.0
 # Strongest smoother allowed per severity (mild, moderate, severe).
 _SMOOTHERS = (("g0.55",), ("g0.55", "g0.8"), ("g0.55", "g0.8", "median"))
 
@@ -107,8 +111,74 @@ def is_impulse_noise(impulses: Mask, sample: Mask) -> bool:
     return found >= _MIN_IMPULSES and found >= _IMPULSE_FRACTION * np.count_nonzero(sample)
 
 
+def _support_median(image: Gray, impulses: Mask, verified: Mask, ys: np.ndarray,
+                    xs: np.ndarray, joined: np.ndarray | None = None
+                    ) -> tuple[np.ndarray, np.ndarray]:
+    """Median of each pixel's verified, non-impulse 8 neighbours and whether
+    at least ``_MIN_SUPPORT`` of them remain."""
+    values = _neighbours(image)[:, ys, xs].astype(np.float64)
+    unusable = _neighbours(impulses)[:, ys, xs] | ~_neighbours(verified)[:, ys, xs]
+    if joined is not None:
+        unusable |= joined[:, ys, xs]
+    values[unusable] = np.nan
+    enough = np.count_nonzero(~unusable, axis=0) >= _MIN_SUPPORT
+    median = np.full(ys.size, np.nan)
+    if enough.any():
+        median[enough] = np.nanmedian(values[:, enough], axis=0)
+    return median, enough
+
+
+def replacement_error(image: Gray, impulses: Mask, verified: Mask, region: Mask) -> float | None:
+    """Mean squared error of the support median on non-impulse pixels of ``region``.
+
+    It measures how well the switching median predicts this print's own
+    ridges. Smooth or coarse ridges are predicted well; ridges about three
+    pixels apart are not, since every neighbour sits on another ridge
+    phase. Noise in ``region`` only raises the estimate, which makes the
+    replacement test in ``remove_impulses`` stricter. None if fewer than
+    ``_MIN_SAMPLES`` pixels can be predicted.
+    """
+    ys, xs = np.nonzero(region & ~impulses & verified)
+    if ys.size < _MIN_SAMPLES:
+        return None
+    median, enough = _support_median(image, impulses, verified, ys, xs)
+    if np.count_nonzero(enough) < _MIN_SAMPLES:
+        return None
+    error = median[enough] - image[ys[enough], xs[enough]]
+    return float(np.mean(error * error))
+
+
+def impulse_benefit(image: Gray, impulses: Mask, joined: np.ndarray, verified: Mask,
+                    sample: Mask, control: Mask, predictor_error: float) -> bool:
+    """Whether replacing the flags in ``sample`` is expected to help.
+
+    ``control`` is undamaged, so each of its flags is ridge structure that
+    merely looks isolated (a one-pixel ridge or pore between ridges about
+    three pixels apart looks exactly like an impulse). Its flag rate
+    predicts n_s structure flags among the n flags of ``sample``. With J^2
+    the mean squared jump of those flags and P the median's own error,
+    replacing a true impulse gains about J^2 - P while overwriting
+    structure loses about J^2, so all flags are replaced only if
+    (n - n_s)(J^2 - P) > n_s J^2.
+    """
+    reference = control & verified
+    if np.count_nonzero(reference) < _MIN_SAMPLES:
+        return True
+    ys, xs = np.nonzero(impulses & sample)
+    if not ys.size:
+        return False
+    rate = np.count_nonzero(impulses & reference) / np.count_nonzero(reference)
+    structure = rate * np.count_nonzero(sample)
+    median, enough = _support_median(image, impulses, verified, ys, xs, joined)
+    if not enough.any():
+        return False
+    jump = median[enough] - image[ys[enough], xs[enough]]
+    squared = float(np.mean(jump * jump))
+    return (ys.size - structure) * (squared - predictor_error) > structure * squared
+
+
 def remove_impulses(image: Gray, impulses: Mask, joined: np.ndarray, write: Mask,
-                    verified: Mask) -> Gray:
+                    verified: Mask, predictor_error: float = 0.0) -> Gray:
     """Replace impulses inside ``write`` by the median of their verified support.
 
     The support is the 8 neighbours minus every detected impulse (of either
@@ -118,29 +188,30 @@ def remove_impulses(image: Gray, impulses: Mask, joined: np.ndarray, write: Mask
     exclusions; so excluded values never reach an output through a flag).
     Border replicas count as their source pixel. With fewer than
     ``_MIN_SUPPORT`` values left the impulse is kept: no value is guessed.
+
+    ``predictor_error`` (P, from ``replacement_error``) is the median's own
+    squared error on ridges. For y = x + e and prediction p,
+    E[(y - p)^2] = e^2 + P, while replacing y by p turns the error e^2 into
+    P. Replacement therefore only helps where (y - p)^2 > 2 P; any other
+    flag is kept, so fine ridges whose neighbours cannot predict them are
+    never overwritten by their neighbours.
     """
     output = image.copy()
     ys, xs = np.nonzero(impulses & write)
     if not ys.size:
         return output
-    values = _neighbours(image)[:, ys, xs].astype(np.float64)
-    unusable = (joined[:, ys, xs] | _neighbours(impulses)[:, ys, xs]
-                | ~_neighbours(verified)[:, ys, xs])
-    values[unusable] = np.nan
-    enough = np.count_nonzero(~unusable, axis=0) >= _MIN_SUPPORT
-    ys, xs, values = ys[enough], xs[enough], values[:, enough]
+    median, enough = _support_median(image, impulses, verified, ys, xs, joined)
+    jump = median - image[ys, xs]
+    enough &= jump * jump > 2.0 * predictor_error
+    ys, xs, median = ys[enough], xs[enough], median[enough]
     if ys.size:
-        output[ys, xs] = _no_new_saturation(image[ys, xs], np.nanmedian(values, axis=0))
+        output[ys, xs] = _no_new_saturation(image[ys, xs], median)
     return output
 
 
-def _block_level(values: np.ndarray, sample: Mask) -> float:
-    """Low percentile of per-block medians of ``values`` over ``sample``.
-
-    Ridge signal adds to noise in quadrature and varies over the image;
-    blocks where the estimator cancels it give the noise alone. With too
-    few blocks the global median is used.
-    """
+def _block_medians(values: np.ndarray, sample: Mask) -> np.ndarray:
+    """Medians of ``values`` over ``sample`` in every block holding at least
+    ``_MIN_SAMPLES`` sampled pixels."""
     # Blocks as rows: unsampled entries sort last as +inf, so each sampled
     # block's median is its middle sorted value, or the mean of the two.
     height, width = values.shape
@@ -151,8 +222,6 @@ def _block_level(values: np.ndarray, sample: Mask) -> float:
     inside[:height, :width] = sample
     counts = inside.reshape(rows, _NOISE_BLOCK, cols, _NOISE_BLOCK).sum(axis=(1, 3))
     kept = counts >= _MIN_SAMPLES
-    if np.count_nonzero(kept) < _MIN_NOISE_BLOCKS:
-        return float(np.median(values[sample]))
     blocks = padded.reshape(rows, _NOISE_BLOCK, cols, _NOISE_BLOCK).swapaxes(1, 2)[kept]
     blocks = blocks.reshape(-1, _NOISE_BLOCK * _NOISE_BLOCK)
     counts = counts[kept]
@@ -160,15 +229,49 @@ def _block_level(values: np.ndarray, sample: Mask) -> float:
     rows = np.arange(counts.size)
     upper = blocks[rows, counts // 2]
     lower = blocks[rows, (counts - 1) // 2]
-    estimates = np.where(counts % 2 == 1, upper, (lower + upper) / 2)
+    return np.where(counts % 2 == 1, upper, (lower + upper) / 2)
+
+
+def _block_level(values: np.ndarray, sample: Mask) -> float:
+    """Low percentile of per-block medians of ``values`` over ``sample``.
+
+    Ridge signal adds to noise in quadrature and varies over the image;
+    blocks where the estimator cancels it give the noise alone. With too
+    few blocks the global median is used.
+    """
+    estimates = _block_medians(values, sample)
+    if estimates.size < _MIN_NOISE_BLOCKS:
+        return float(np.median(values[sample]))
     return float(np.percentile(estimates, _NOISE_PERCENTILE))
 
 
-def _laplace_sigma(image: Gray, sample: Mask) -> float:
+# How a region's per-pixel noise responses are summarized.
+_LOW, _POOLED, _HIGH = "low", "pooled", "high"
+
+
+def _level(values: np.ndarray, sample: Mask, mode: str) -> float:
+    """Summary of ``values`` over ``sample``.
+
+    ``_LOW``: the block level, a noise estimate that favours the smoothest
+    blocks. ``_POOLED``: one median over the whole sample. ``_HIGH``: the
+    largest block median, how much ridge signal the estimator reads as noise
+    in the least favourable part of a noise-free region (pooled if no block
+    has enough samples).
+    """
+    if mode == _LOW:
+        return _block_level(values, sample)
+    if mode == _HIGH:
+        estimates = _block_medians(values, sample)
+        if estimates.size:
+            return float(estimates.max())
+    return float(np.median(values[sample]))
+
+
+def _laplace_sigma(image: Gray, sample: Mask, mode: str = _LOW) -> float:
     """Immerkaer estimate: white noise of sigma s gives a response of 6 s."""
     response = np.abs(cv2.filter2D(image.astype(np.float64), cv2.CV_64F, _LAPLACE,
                                    borderType=cv2.BORDER_REPLICATE))
-    return _MAD_TO_SIGMA * _block_level(response, sample) / _LAPLACE_GAIN
+    return _MAD_TO_SIGMA * _level(response, sample, mode) / _LAPLACE_GAIN
 
 
 def _bilinear(values: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -190,7 +293,8 @@ def _bilinear(values: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return top
 
 
-def _along_ridge_sigma(image: Gray, exclusion_mask: Mask, sample: Mask) -> float | None:
+def _along_ridge_sigma(image: Gray, exclusion_mask: Mask, sample: Mask,
+                       mode: str = _LOW) -> float | None:
     """Noise from second differences along the local ridge direction.
 
     d = I(p + u) - 2 I(p) + I(p - u) with |u| = 2 along the ridge cancels a
@@ -213,25 +317,44 @@ def _along_ridge_sigma(image: Gray, exclusion_mask: Mask, sample: Mask) -> float
     squares = ((1 - fx) ** 2 + fx ** 2) * ((1 - fy) ** 2 + fy ** 2)
     standardized = np.zeros(image.shape)
     standardized[ys, xs] = np.abs(total) / np.sqrt(4 + 2 * squares)
-    return _MAD_TO_SIGMA * _block_level(standardized, usable)
+    return _MAD_TO_SIGMA * _level(standardized, usable, mode)
 
 
-def estimate_noise_sigma(image: Gray, sample: Mask,
-                         exclusion_mask: Mask | None = None) -> float | None:
+def estimate_noise_sigma(image: Gray, sample: Mask, exclusion_mask: Mask | None = None,
+                         mode: str = _LOW) -> float | None:
     """Robust noise estimate over ``sample`` (pixels with verified footprints).
 
     Ridge signal only inflates either estimator, so the smaller of the
     Immerkaer block estimate and the along-ridge estimate is used; a low
-    estimate only makes the smoother choice more conservative.
+    estimate only makes the smoother choice more conservative. ``mode``
+    selects the summary (see ``_level``); the default is the noise level.
     """
     if np.count_nonzero(sample) < _MIN_SAMPLES:
         return None
-    sigma = _laplace_sigma(image, sample)
+    sigma = _laplace_sigma(image, sample, mode)
     if exclusion_mask is not None:
-        along = _along_ridge_sigma(image, exclusion_mask, sample)
+        along = _along_ridge_sigma(image, exclusion_mask, sample, mode)
         if along is not None:
             sigma = min(sigma, along)
     return sigma
+
+
+def _excess_noise(sigma: float | None, leak: float | None) -> float | None:
+    """Noise above what undamaged ridges of the same print already show.
+
+    Both estimators read ridge signal as noise: ``leak`` is the apparent
+    noise of undamaged (control) ridges, ``sigma`` that of the damaged
+    sample, both pooled. Noise adds to the leak in quadrature. Ridges about
+    three pixels apart leak about as much as heavy noise, and the leak of
+    one part of a print predicts another part only within about +-50%, so
+    the leak is first scaled by ``_LEAK_MARGIN``; only noise beyond that
+    upper bound counts. If none remains, noise cannot be told apart from
+    ridges and None means: do not smooth.
+    """
+    if sigma is None or leak is None:
+        return sigma
+    excess = sigma * sigma - (_LEAK_MARGIN * leak) ** 2
+    return float(np.sqrt(excess)) if excess > 0 else None
 
 
 def _border_weight(length: int, kernel: np.ndarray) -> np.ndarray:
@@ -319,8 +442,20 @@ def _smooth(name: str, image: Gray, exclusion_mask: Mask) -> tuple[Gray, Mask, n
     return filtered, excluded, np.where(excluded, 1.0, divergence)
 
 
+def _noise_gain(name: str) -> float:
+    """Fraction of white-noise variance a smoother keeps (at least).
+
+    Linear: the sum of squared weights. The median of 9 samples cannot beat
+    their mean, so 1/9 is a lower bound; a low gain only favours smoothing.
+    """
+    if name == "median":
+        return 1.0 / 9.0
+    kernel = cv2.getGaussianKernel(3, float(name[1:]))[:, 0]
+    return float(np.sum(kernel * kernel)) ** 2
+
+
 def choose_smoother(image: Gray, exclusion_mask: Mask, sample: Mask, sigma: float,
-                    level: int) -> tuple[Gray, Mask] | None:
+                    level: int, control: Mask | None = None) -> tuple[Gray, Mask] | None:
     """The weakest allowed smoother whose SURE is near the lowest, or None.
 
     SURE(f) = mean((f(y) - y)^2) - s^2 + 2 s^2 mean(df/dy); the identity
@@ -334,16 +469,36 @@ def choose_smoother(image: Gray, exclusion_mask: Mask, sample: Mask, sigma: floa
     tie margin absorb part of that error. Rounding to uint8 adds about 1/12
     to the squared change and is not differentiable; it is ignored, as are
     clipped (0/255) noise samples, whose true derivative is 0.
+
+    ``control`` holds verified foreground outside the damage mask, whose
+    whole footprint stays there: undamaged ridges of the same print. A
+    smoother's change there is pure ridge distortion D, measured rather
+    than modelled. Its predicted risk inside is then at least
+    D + g s^2 (g: the noise variance it keeps), and it is only allowed if
+    that beats the identity by the same ratio as SURE. ``sigma`` tends to
+    overestimate the noise (ridge signal leaks into it), which favours
+    smoothing, so this is a necessary test: it rejects smoothers that
+    remove more ridge than any plausible noise, such as 3x3 filters on
+    ridges about three pixels apart. Without enough control pixels only
+    SURE decides, as before.
     """
     if sigma <= 0 or np.count_nonzero(sample) < _MIN_SAMPLES:
         return None
     variance = sigma * sigma
+    checked = control is not None and np.count_nonzero(control) >= _MIN_SAMPLES
     scored = []
     for name in _SMOOTHERS[level]:  # weakest first
         filtered, excluded, divergence = _smooth(name, image, exclusion_mask)
+        if checked:
+            distortion = filtered[control].astype(np.float64) - image[control]
+            predicted = float(np.mean(distortion * distortion)) + _noise_gain(name) * variance
+            if predicted >= _MAX_RISK_RATIO * variance:
+                continue
         change = filtered[sample].astype(np.float64) - image[sample]
         risk = float(np.mean(change * change)) + variance * (2 * divergence[sample].mean() - 1)
         scored.append((risk, filtered, excluded))
+    if not scored:
+        return None
     lowest = min(risk for risk, _, _ in scored)
     if lowest >= _MAX_RISK_RATIO * variance:
         return None
@@ -353,24 +508,152 @@ def choose_smoother(image: Gray, exclusion_mask: Mask, sample: Mask, sigma: floa
     return None
 
 
+def _control_sample(control: Mask | None, foreground: Mask, excluded: Mask,
+                    size: int) -> Mask | None:
+    """Control pixels selected like the scored sample, whose whole
+    ``size`` footprint stays inside the control (never reading damage)."""
+    if control is None:
+        return None
+    return (control & erode_mask(foreground, size) & erode_mask(control, size)
+            & ~expand_exclusion_mask(excluded, 3))
+
+
+def _ridge_period(image: Gray, verified: Mask) -> float | None:
+    """Lower quartile of local peak wavelengths, protecting finer blocks."""
+    n = _NOISE_BLOCK
+    h, w = (s // n for s in image.shape)
+    if not h or not w:
+        return None
+
+    def blocks(a):
+        return a[:h*n, :w*n].reshape(h, n, w, n).swapaxes(1, 2)
+
+    valid = blocks(verified)
+    keep = valid.mean(axis=(2, 3)) >= 0.75
+    if not keep.any():
+        return None
+    mask = valid[keep]
+    data = blocks(image)[keep] * mask
+    mean = data.sum((1, 2)) / mask.sum((1, 2))
+    window = np.hanning(n)
+    signal = (data - mean[:, None, None] * mask) * np.outer(window, window)
+    spectrum = np.abs(np.fft.fft2(signal))
+    freq = np.fft.fftfreq(n)
+    radius = np.hypot(freq[:, None], freq)
+    spectrum[:, radius < 1 / n] = 0
+    peaks = spectrum.reshape(len(signal), -1).argmax(axis=1)
+    rates = radius.ravel()[peaks]
+    # White noise has random high-frequency maxima. Require a distinct
+    # spectral peak before interpreting one as a ridge frequency.
+    power = spectrum ** 2
+    rates = rates[power.max((1, 2)) > 9 * power.mean((1, 2))]
+    return float(np.percentile(1 / rates, 25)) if rates.size else None
+
+
+def _fine_tones(image: Gray, sample: Mask, outside: Mask | None) -> Gray:
+    """Fit added variance by broadening the verified outside histogram.
+
+    This keeps the ridge distribution in the model instead of treating its
+    high spatial frequencies as white noise. Fold both tails into the end
+    bins before comparing coarse histograms by Hellinger distance. Require
+    a clear advantage over zero variance. At interior levels use a damped
+    posterior mean, without mixing neighbouring ridge phases.
+    """
+    if outside is None or min(sample.sum(), outside.sum()) < 4 * _MIN_SAMPLES:
+        return image
+    levels = np.arange(256)
+    prior = np.bincount(image[outside], minlength=256) / outside.sum()
+    observed = np.bincount(image[sample], minlength=256) / sample.sum()
+
+    def distance(p):
+        # Compare conditional shapes within bands to allow different
+        # ink coverage, weighting by shared probability mass.
+        a = p.reshape(4, 16, 4).sum(2)
+        b = observed.reshape(4, 16, 4).sum(2)
+        return np.sum(np.sqrt(a.sum(1) * b.sum(1)) - np.sqrt(a * b).sum(1))
+
+    best = 0.8 * distance(prior)
+    lookup = None
+    for sigma in (3, 5, 8, 12, 18, 26, 38):
+        r = 4 * sigma
+        kernel = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+        kernel /= kernel.sum()
+        full = np.convolve(prior, kernel)
+        model = full[r:-r].copy()
+        model[0] += full[:r].sum()
+        model[-1] += full[-r:].sum()
+        loss = distance(model)
+        if loss < best:
+            best = loss
+            moment = np.convolve(prior * levels, kernel)[r:-r]
+            lookup = levels.astype(float)
+            np.divide(moment, model, out=lookup, where=model > 0)
+    if lookup is None:
+        return image
+    out = image.copy()
+    change = sample & (image > 0) & (image < 255)
+    y = image[change]
+    out[change] = _no_new_saturation(y, y + 0.5 * (lookup[y] - y))
+    return out
+
+
 def restore_noise(image: Gray, exclusion_mask: Mask, foreground: Mask, target: Mask,
-                  level: int) -> tuple[Gray, Mask]:
+                  level: int, control: Mask | None = None,
+                  outside: Mask | None = None) -> tuple[Gray, Mask]:
     """Impulse removal and/or SURE-selected smoothing inside ``target``.
 
     Returns the processed image and the exclusions propagated through every
     executed pass. ``target`` pixels whose footprint leaves the foreground
     keep their values.
+
+    ``control`` (optional) marks pixels outside the damage that pass the same
+    selection as ``target`` (verified foreground, flat gaps removed): the
+    undamaged ridges of this print. It is only read, as a reference for how
+    much each pass would distort them, never as a clean reference image.
+    Without it, the scored noisy pixels serve as the (stricter) impulse
+    control and smoothing relies on SURE alone.
     """
     region = target & erode_mask(foreground, 3)
     excluded = exclusion_mask
     current = image
     passes = 0
 
-    sample = region & ~expand_exclusion_mask(excluded, 3)
+    # A neighbour can vote only if its own impulse flag was computed
+    # entirely from verified pixels. Use the same support for scoring
+    # and replacement, even when the scoring centre itself is safe.
+    impulse_excluded = expand_exclusion_mask(excluded, 3)
+    verified_flags = ~impulse_excluded
+    sample = region & verified_flags
+    period = _ridge_period(image, foreground & ~excluded)
+    # Avoid spatial smoothing when the ridge half-period is smaller
+    # than the filter width. Use both risk checks in the transition band.
+    if period is not None and period <= 5:
+        toned = _fine_tones(image, sample, outside)
+        if level == 0 and toned is not image:
+            # Limit mild corrections when the outside histogram may
+            # differ from the damaged region even without noise.
+            toned = np.rint((image.astype(float) + toned) / 2).astype(np.uint8)
+        return toned, excluded
+    # Coarse ridges already resolve well in a 3x3 footprint. The area
+    # outside a localized label may itself contain background noise.
+    if period is None or period > 6:
+        control = None
     evidence = detect_impulses(current, sample, max_twins=2 if level == 2 else 1)
+    impulses = None
     if evidence is not None and is_impulse_noise(evidence[0], sample):
-        excluded = expand_exclusion_mask(excluded, 3)
-        current = remove_impulses(current, *evidence, region & ~excluded, ~excluded)
+        impulses = evidence[0]
+        reference = _control_sample(control, foreground, excluded, 3)
+        error = (None if reference is None
+                 else replacement_error(current, impulses, verified_flags, reference))
+        if error is None:
+            error = replacement_error(current, impulses, verified_flags, sample)
+        error = 0.0 if error is None else error
+        if reference is not None and not impulse_benefit(
+                current, *evidence, verified_flags, sample, reference, error):
+            impulses = None
+    if impulses is not None:
+        excluded = impulse_excluded
+        current = remove_impulses(current, *evidence, sample, verified_flags, error)
         passes += 1
 
     # A second 3x3 pass reads first-pass outputs: footprint radius 2.
@@ -383,7 +666,15 @@ def restore_noise(image: Gray, exclusion_mask: Mask, foreground: Mask, target: M
     if np.count_nonzero(inner) >= _MIN_SAMPLES:
         sample = inner
     sigma = estimate_noise_sigma(current, sample, excluded)
-    chosen = None if sigma is None else choose_smoother(current, excluded, sample, sigma, level)
+    reference = _control_sample(control, foreground, excluded, size)
+    if reference is not None and np.count_nonzero(reference) >= _MIN_SAMPLES:
+        excess = _excess_noise(estimate_noise_sigma(current, sample, excluded, _POOLED),
+                               estimate_noise_sigma(current, reference, excluded, _POOLED))
+        sigma = None if sigma is None or excess is None else min(sigma, excess)
+    else:
+        reference = None
+    chosen = None if sigma is None else choose_smoother(
+        current, excluded, sample, sigma, level, reference)
     if chosen is not None:
         filtered, excluded = chosen
         current = np.where(region & ~excluded, filtered, current)

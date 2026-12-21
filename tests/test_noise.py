@@ -1,5 +1,6 @@
 """Regressions for evidence-driven noise restoration (audit findings 1 and 5)."""
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -7,6 +8,7 @@ import numpy as np
 from src.common.contracts import DamageType as D, RestorationRequest, Severity as S
 from src.restoration import AdaptiveRestorer
 from src.restoration import adaptive_restorer
+from src.restoration import noise
 from src.restoration.noise import _smooth, detect_impulses, estimate_noise_sigma, remove_impulses
 
 LEVELS = (S.MILD, S.MODERATE, S.SEVERE)
@@ -173,6 +175,51 @@ class NoiseRestorationTests(unittest.TestCase):
                 np.testing.assert_array_equal(second.exclusion_mask, expected)
                 np.testing.assert_array_equal(second.restored[~expected], first.restored[~expected])
 
+    def test_excluded_values_cannot_change_impulse_statistics_or_output(self):
+        y, x = np.mgrid[:64, :64]
+        mask = (x % 8 == 0) & (y % 8 == 0)
+        rng = np.random.default_rng(0)
+        wave = 128 + 80 * np.cos(2 * np.pi * (0.8*x + 0.6*y) / 9)
+        image = np.clip(wave + rng.normal(0, 6, x.shape), 0, 255).astype(np.uint8)
+        image[rng.random(x.shape) < 0.08] = 0
+        original = noise.replacement_error
+        errors = []
+
+        def record(*args):
+            errors.append(original(*args))
+            return errors[-1]
+
+        with patch.object(noise, "replacement_error", record):
+            first, second = [self.restore(np.where(mask, v, image), S.SEVERE, mask=mask)
+                             for v in (0, 255)]
+        self.assertEqual(len(errors), 2)
+        self.assertIsNotNone(errors[0])
+        self.assertEqual(errors[0], errors[1])
+        np.testing.assert_array_equal(first.exclusion_mask, second.exclusion_mask)
+        np.testing.assert_array_equal(first.restored[~mask], second.restored[~mask])
+
+    def test_localized_impulse_control_uses_verified_flags(self):
+        rng = np.random.default_rng(29)
+        image, _ = salt_and_pepper(rng, ridges(rng), 0.08)
+        y, x = np.indices(image.shape)
+        mask = (x % 13 == 0) & (y % 13 == 0)
+        damage = x < 64
+        safe = ~cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        # Force the transition band, where both control checks run.
+        with patch.object(noise, "_ridge_period", return_value=5.5), \
+                patch.object(noise, "impulse_benefit", wraps=noise.impulse_benefit) as benefit, \
+                patch.object(noise, "replacement_error", wraps=noise.replacement_error) as error:
+            a, b = [self.restore(np.where(mask, v, image), S.SEVERE, damage, mask)
+                    for v in (0, 255)]
+        self.assertEqual(benefit.call_count, 2)
+        self.assertEqual(error.call_count, 2)
+        for call in benefit.call_args_list:
+            np.testing.assert_array_equal(call.args[3], safe)
+        for call in error.call_args_list:
+            np.testing.assert_array_equal(call.args[2], safe)
+        np.testing.assert_array_equal(a.exclusion_mask, b.exclusion_mask)
+        np.testing.assert_array_equal(a.restored[~mask], b.restored[~mask])
+
     def test_large_images(self):
         # Regression: the along-ridge noise estimate used cv2.remap with a
         # 1 x N map, which OpenCV rejects once N reaches 32767 pixels.
@@ -191,6 +238,37 @@ class NoiseRestorationTests(unittest.TestCase):
         out = self.restore(noisy, S.SEVERE, damage).restored
         np.testing.assert_array_equal(out[~damage], noisy[~damage])
         self.assertLess(mae(out[damage], clean[damage]), mae(noisy[damage], clean[damage]))
+
+
+
+    def test_fine_ridge_noise(self):
+        from src.restoration.noise import _ridge_period
+
+        y, x = np.mgrid[:128, :128]
+        damage = (x >= 32) & (x < 96)
+        excluded = (y < 5)
+        for period in (2.7, 3.2, 3.8):
+            wave = np.cos(2 * np.pi * (0.8*x + 0.6*y) / period)
+            clean = np.clip(128 + 150 * wave, 0, 255).astype(np.uint8)
+            self.assertAlmostEqual(_ridge_period(clean, ~excluded), period, delta=0.4)
+            for level, sigma in zip(LEVELS, (7, 15, 26)):
+                with self.subTest(period=period, level=level):
+                    noisy = gaussian(np.random.default_rng(42), clean, sigma)
+                    image = np.where(damage, noisy, clean)
+                    result = self.restore(image, level, damage, excluded)
+                    out = result.restored
+                    fixed = ~damage | excluded
+                    np.testing.assert_array_equal(out[fixed], image[fixed])
+                    np.testing.assert_array_equal(result.exclusion_mask, excluded)
+                    self.assertLess(np.mean((out.astype(float)-clean)**2),
+                                    np.mean((image.astype(float)-clean)**2))
+                    self.assertGreater(out[damage].std(), 0.95 * clean[damage].std())
+                    if level == S.MILD:
+                        full = self.restore(image, S.MODERATE, damage, excluded).restored
+                        self.assertTrue(np.any(full != image))
+                        np.testing.assert_array_equal(out, np.rint((image.astype(float) + full) / 2))
+                    np.testing.assert_array_equal(self.restore(image, level).restored, image)
+            np.testing.assert_array_equal(self.restore(clean, S.SEVERE, damage).restored, clean)
 
 
 class Phase8AAuditTests(unittest.TestCase):
