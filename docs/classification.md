@@ -1,0 +1,66 @@
+# Dataset and AI damage classification
+
+This module owns the dataset pipeline and predicts the primary fingerprint
+damage type and its severity. Raw fingerprints, generated images and weights
+must stay in the ignored `data/` and `models/` directories.
+
+## Dataset decision
+
+SOCOFing is the recommended starting dataset. Its authors describe 6,000
+fingerprints from 600 subjects and provide synthetic alteration variants for
+noncommercial research under CC BY-NC-SA. It is useful for prototyping, but its
+alterations (obliteration, central rotation and z-cut) do not map one-to-one to
+all six RidgeRevive labels. RidgeRevive therefore generates controlled blur,
+noise, scratch, partial-missing and low-contrast samples from clean impressions.
+
+Primary references:
+
+- [SOCOFing publication and licence](https://pureportal.coventry.ac.uk/en/publications/sokoto-coventry-fingerprint-dataset/)
+- [SOCOFing paper](https://arxiv.org/abs/1807.10609)
+- [NIST Special Database 302](https://www.nist.gov/itl/iad/btg/nist-special-database-302)
+
+NIST SD 302 is a stronger later validation option because it contains images
+from several acquisition settings. Access is request-based and its terms must
+be accepted before use. Do not redistribute either dataset through this repo.
+
+## Labels
+
+The exact labels come from `src.common.contracts`:
+
+- damage: `clean`, `blur`, `noise`, `scratch`, `partial_missing`, `low_contrast`
+- severity: `none`, `mild`, `moderate`, `severe`
+
+Only `clean` can use `none`. Split data by `subject_id`, not by image, so the
+same person's fingers cannot appear in both training and evaluation.
+
+## Local workflow
+
+1. Place authorized images under `data/`.
+2. Point the preparation command at clean/original impressions:
+
+   ```bash
+   python -m src.classification.prepare data/SOCOFing/Real \
+     --output data/prepared
+   ```
+
+   This writes 16 samples per clean impression (clean plus five damage types at
+   three severities), aligned masks and `data/prepared/manifest.csv`.
+3. Install training dependencies with
+   `python -m pip install -r requirements-training.txt`.
+4. Train with:
+
+   ```bash
+   python -m src.classification.training data/prepared/manifest.csv \
+     --output models/damage_classifier.pt
+   ```
+
+The training command performs a deterministic 70/15/15 subject split, saves
+the best validation checkpoint, and writes accuracy, macro F1 and confusion
+matrices to `models/damage_classifier.metrics.json`.
+
+## Integration contract
+
+`DamagePrediction.to_request(image)` creates the shared `RestorationRequest`.
+The baseline CNN has no localization head, so scratch and partial-missing
+predictions conservatively exclude the whole image from matching. A future
+localization model may supply aligned boolean masks to retain verified regions.
