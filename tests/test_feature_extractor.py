@@ -37,7 +37,7 @@ class FeatureExtractorTests(unittest.TestCase):
     def test_display_points_can_outnumber_descriptors(self):
         self.mask[0, 0] = True
         extra = np.zeros_like(self.mask)
-        extra[50, 15] = True
+        extra[50, 16] = True
         result = RestorationResult(self.request(), self.image, extra)
         pair = self.extractor.extract(result)
         self.assertAlmostEqual(pair.verified_fraction, 1 - 2 / self.image.size)
