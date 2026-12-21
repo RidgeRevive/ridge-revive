@@ -2,8 +2,10 @@
 import tempfile
 import time
 import unittest
+from math import pi
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt, QThreadPool
 from PySide6.QtTest import QTest
@@ -14,9 +16,33 @@ from src.app.pages.command_center import _frozen
 from src.app.state import ModuleAvailability
 from src.app.text import TEXT
 from src.app.widgets.mask_editor import DAMAGE, MaskEditorDialog
-from src.common.contracts import DamageType
+from src.common.contracts import DamageType, Severity
 from src.integration import Availability, save_png
-from tests.test_matching import finger, impression
+
+
+def finger(seed: int, size=(300, 260)) -> np.ndarray:
+    """Loop-like ridges with phase singularities, which create real minutiae."""
+    rng = np.random.default_rng(seed)
+    h, w = size
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    cx, cy = w*rng.uniform(.35, .65), h*rng.uniform(.35, .65)
+    phase = (2*pi/rng.uniform(8, 10))*np.hypot((xx-cx)*rng.uniform(.8, 1.2), yy-cy)
+    phase += 3*np.sin(.02*xx+rng.uniform(0, 6))*np.cos(.017*yy+rng.uniform(0, 6))
+    for _ in range(18):
+        mx, my = rng.uniform(20, w-20), rng.uniform(20, h-20)
+        phase += rng.choice([-1, 1])*np.arctan2(yy-my, xx-mx)
+    return np.clip(128+90*np.cos(phase), 0, 255).astype(np.uint8)
+
+
+def impression(image: np.ndarray, seed: int, angle: float, shift, noise: float = 12) -> np.ndarray:
+    """A second capture: rotated about the center, shifted, blurred and noisy."""
+    rng = np.random.default_rng(1000+seed)
+    h, w = image.shape
+    matrix = cv2.getRotationMatrix2D((w/2, h/2), angle, 1.0)
+    matrix[:, 2] += shift
+    out = cv2.warpAffine(image.astype(np.float32), matrix, (w, h), borderMode=cv2.BORDER_REFLECT)
+    out = cv2.GaussianBlur(out, (3, 3), .8) + rng.normal(0, noise, out.shape)
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def ridges(seed: int = 0) -> np.ndarray:
@@ -204,7 +230,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_scratch_without_edits_is_reported_as_unchanged(self):
         from src.app.pages.restoration_page import summarize
-        from src.common.contracts import RestorationRequest, RestorationResult, Severity
+        from src.common.contracts import RestorationRequest, RestorationResult
         image = ridges()
         damage = np.zeros(image.shape, bool)
         damage[40:50, :] = True
@@ -217,8 +243,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(summary.verified_after, image.size - int(damage.sum()))
 
     # Matching reuses the workspace result and a verified reference.
-    def restore(self, image):
+    def restore(self, image, severity=None):
         self.verify_everything(image)
+        if severity is not None:
+            self.controls.severity.setCurrentIndex(self.controls.severity.findData(severity))
+            self.app.processEvents()
+            self.page._prepare_request()
         self.controls.restore_button.click()
         self.assertTrue(self.wait(lambda: not self.page.restoration_running))
         self.assertIsNotNone(self.page.features.comparison)
@@ -228,7 +258,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("matching", self.window.page_registry)
         self.assertFalse(matching.run_button.isEnabled())
         self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
-        self.restore(impression(finger(3), 3, 10, (5, 4), noise=40))
+        self.restore(impression(finger(3), 3, 0, (5, 4), noise=40))
         self.assertEqual(matching.status.text(), TEXT["matching_need_reference"])
         path = self.folder/"reference.png"
         save_png(path, finger(3))
@@ -241,30 +271,38 @@ class WorkflowTests(unittest.TestCase):
 
     def test_matching_reports_both_sides_and_retires_stale_results(self):
         matching = self.window.matching_page
-        self.restore(impression(finger(3), 3, 10, (5, 4), noise=40))
-        matching.set_reference(finger(3))
-        matching.set_reference_exclusion(np.zeros(finger(3).shape, bool))
+        # A shifted, noisy capture of the same finger; the classical matcher
+        # tolerates shifts, not rotations, between captures.
+        self.restore(impression(finger(0), 0, 0, (5, 4), noise=40), Severity.MODERATE)
+        self.assertEqual(self.page.integration_result.restoration.request.severity, Severity.MODERATE)
+        matching.set_reference(finger(0))
+        matching.set_reference_exclusion(np.zeros(finger(0).shape, bool))
         self.assertTrue(matching.run_button.isEnabled())
         self.assertTrue(matching.start_match())
         self.assertTrue(self.wait(lambda: not matching.running))
         outcome = matching.outcome
         self.assertIsNotNone(outcome)
-        after = outcome.match.after
+        comparison = outcome.comparison
+        after = comparison.after.match
         self.assertFalse(after.skipped)
-        self.assertEqual(matching.cells["matched"][1].text(), f"{after.matched:,}")
-        self.assertEqual(matching.cells["score"][1].text(), f"{after.score:.3f}")
-        self.assertEqual(matching.pair_view.pair_count, after.matched)
-        # The probe was turned 10 degrees and moved (5, 4) px about its center.
-        self.assertAlmostEqual(float(matching.cells["rotation"][1].text().rstrip("°")), 10, delta=2)
+        # Restoration turns a failed match into a real one for the true finger.
+        self.assertGreater(after.similarity, comparison.before.match.similarity)
+        self.assertGreaterEqual(len(after.pairs), 3)
+        self.assertEqual(matching.cells["matched"][1].text(), f"{len(after.pairs):,}")
+        self.assertEqual(matching.cells["score"][1].text(), f"{after.similarity:.1f}")
+        self.assertEqual(matching.cells["detected"][1].text(), f"{comparison.after.detected_count:,}")
+        self.assertEqual(matching.pair_view.pair_count, len(after.pairs))
+        # The probe was moved (5, 4) px without rotation.
+        self.assertAlmostEqual(float(matching.cells["rotation"][1].text().rstrip("°")), 0, delta=2)
         self.assertAlmostEqual(float(matching.cells["shift"][1].text().split()[0]), np.hypot(5, 4), delta=2)
         matching.side_buttons["before"].click()
-        self.assertEqual(matching.pair_view.pair_count, outcome.match.before.matched)
+        self.assertEqual(matching.pair_view.pair_count, len(comparison.before.match.pairs))
         self.window.navigation.buttons["matching"].click()
         self.app.processEvents()
         self.assertTrue(matching.results_card.isVisible())
         self.assertEqual(self.window.header.title.text(), TEXT["matching"])
         # Changing the reference mask retires the result instead of relabelling it.
-        excluded = np.zeros(finger(3).shape, bool)
+        excluded = np.zeros(finger(0).shape, bool)
         excluded[:, :40] = True
         matching.set_reference_exclusion(excluded)
         self.assertIsNone(matching.outcome)
@@ -283,6 +321,26 @@ class WorkflowTests(unittest.TestCase):
         notes = self.window.quality_page.notes.text()
         self.assertIn(TEXT["matching_quality_note"], notes)
         self.assertNotIn("no matcher is integrated", notes)
+
+
+
+
+class MatchingImpostorTests(unittest.TestCase):
+    def test_restored_print_still_rejects_another_finger(self):
+        from src.app.pages.matching_page import reference_result
+        from src.common.contracts import RestorationRequest
+        from src.matching import compare_matching
+        from src.restoration import AdaptiveRestorer
+        probe = impression(finger(0), 0, 0, (5, 4), noise=40)
+        request = RestorationRequest(probe, DamageType.NOISE, Severity.MODERATE, None, np.zeros(probe.shape, bool))
+        restored = AdaptiveRestorer().restore(request)
+        other = finger(11)
+        comparison = compare_matching(restored, reference_result(other, np.zeros(other.shape, bool)))
+        self.assertEqual(comparison.after.match.similarity, 0.0)
+        # An unverified reference is skipped, never scored.
+        skipped = compare_matching(restored, reference_result(other, np.ones(other.shape, bool)))
+        self.assertTrue(skipped.after.match.skipped)
+        self.assertIsNone(skipped.after.match.similarity)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ def inspect_modules() -> ModuleAvailability:
         ("quality", "src.quality.score", "compare", None),
         ("classification", "src.classification", "DamagePrediction", "to_request"),
         ("features", "src.features", "FingerprintFeatureExtractor", "extract"),
-        ("matching", "src.matching", "FingerprintMatcher", "match"),
+        ("matching", "src.matching", "ClassicalMatcher", "match"),
     ):
         try:
             api = getattr(import_module(module_name), attribute)

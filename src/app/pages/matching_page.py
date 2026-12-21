@@ -1,8 +1,9 @@
 """Matching page: the original and the restored print against one reference.
 
-The page computes nothing itself. Reference features and both match results
-come from src.matching, run off the GUI thread; any change to the restoration
-or the reference marks earlier results stale instead of showing them as current.
+The page computes no score itself. Both match results come from
+src.matching.compare_matching (the classical matcher), run off the GUI
+thread; any change to the restoration or the reference retires earlier
+results instead of showing them as current.
 """
 from dataclasses import dataclass
 from math import degrees
@@ -116,12 +117,22 @@ class PairView(QWidget):
             painter.drawEllipse(reference_xy[b], 3.5, 3.5)
 
 
+def reference_result(image: np.ndarray, exclusion_mask: np.ndarray):
+    """Wrap a reference capture as an unrestored, independent RestorationResult.
+
+    compare_matching reads the original side of the reference with its own
+    eligibility, so the reference is never filtered or filled.
+    """
+    from src.common.contracts import DamageType, RestorationRequest, RestorationResult, Severity
+    request = RestorationRequest(image, DamageType.CLEAN, Severity.NONE, None, exclusion_mask)
+    return RestorationResult(request, request.image, np.zeros(request.image.shape, bool))
+
+
 @dataclass(frozen=True, eq=False)
 class MatchOutcome:
-    """A finished match for one (restoration, reference) generation."""
+    """A finished MatchingComparison for one (restoration, reference) generation."""
 
-    reference: object
-    match: object
+    comparison: object
 
 
 class _MatchSignals(QObject):
@@ -130,31 +141,28 @@ class _MatchSignals(QObject):
 
 
 class _MatchTask(QRunnable):
-    def __init__(self, generation: int, restoration, comparison, image, exclusion_mask):
+    def __init__(self, generation: int, restoration, image, exclusion_mask):
         super().__init__()
         self.generation = generation
         self.restoration = restoration
-        self.comparison = comparison
         self.image = image
         self.exclusion_mask = exclusion_mask
         self.signals = _MatchSignals()
 
     def run(self) -> None:
         try:
-            from src.matching import match_restoration, prepare_reference
-            reference = prepare_reference(self.image, self.exclusion_mask)
-            match = match_restoration(self.comparison, self.restoration, reference)
+            from src.matching import compare_matching
+            comparison = compare_matching(self.restoration, reference_result(self.image, self.exclusion_mask))
         except Exception as error:  # Dependency text can hold paths; show the type only.
             self.signals.failed.emit(self.generation, type(error).__name__)
         else:
-            self.signals.finished.emit(self.generation, MatchOutcome(reference, match))
+            self.signals.finished.emit(self.generation, MatchOutcome(comparison))
 
 
 # Metric key, label key, format.
 ROWS = (
+    ("detected", "matching_metric_detected"),
     ("matched", "matching_metric_matched"),
-    ("probe", "matching_metric_probe"),
-    ("reference", "matching_metric_reference"),
     ("score", "matching_metric_score"),
     ("rotation", "matching_metric_rotation"),
     ("shift", "matching_metric_shift"),
@@ -280,10 +288,6 @@ class MatchingPage(QWidget):
     def reference_exclusion(self) -> np.ndarray | None:
         return self._reference_exclusion
 
-    def _comparison(self):
-        features = self._features
-        return None if features is None else features.comparison
-
     def _invalidate(self) -> None:
         """Any input change retires running and finished matches."""
         self._generation += 1
@@ -342,7 +346,7 @@ class MatchingPage(QWidget):
             self.set_reference_exclusion(dialog.exclusion_mask)
 
     def _can_run(self) -> bool:
-        return (self._result is not None and self._comparison() is not None
+        return (self._result is not None
                 and self._reference_image is not None and self._reference_exclusion is not None
                 and not self._reference_exclusion.all() and not self.running)
 
@@ -351,7 +355,7 @@ class MatchingPage(QWidget):
             return False
         self._generation += 1
         self._outcome = None
-        task = _MatchTask(self._generation, self._result.restoration, self._comparison(),
+        task = _MatchTask(self._generation, self._result.restoration,
                           self._reference_image, self._reference_exclusion.copy())
         task.signals.finished.connect(self._finished)
         task.signals.failed.connect(self._failed)
@@ -403,62 +407,65 @@ class MatchingPage(QWidget):
             status = TEXT["matching_running"]
         elif self._result is None:
             status = TEXT["matching_need_result"]
-        elif self._comparison() is None:
-            status = TEXT["matching_need_features"]
         elif image is None or exclusion.all():
             status = TEXT["matching_need_reference"]
         elif self._outcome is None:
             status = TEXT["matching_ready"]
         else:
-            reasons = [r.skip_reason for r in (self._outcome.match.before, self._outcome.match.after)
-                       if r.skip_reason]
-            status = " · ".join(dict.fromkeys(reasons))
+            status = self._outcome.comparison.skip_reason or ""
         self.status.setText(status)
         self._refresh_cells()
         self._refresh_view()
 
     def _refresh_cells(self) -> None:
-        match = None if self._outcome is None else self._outcome.match
+        comparison = None if self._outcome is None else self._outcome.comparison
         center = None
         if self._result is not None:
             height, width = self._result.restoration.request.image.shape
             center = np.array([[width/2, height/2]])
 
-        def values(result):
-            if result is None or result.skipped:
-                return dict.fromkeys(("matched", "probe", "reference", "score", "rotation", "shift"))
+        def values(stage):
+            empty = dict.fromkeys(("detected", "matched", "score", "rotation", "shift"))
+            if stage is None:
+                return empty
+            empty["detected"] = None if stage.features.extraction.skipped else stage.detected_count
+            result = stage.match
+            if result.skipped:
+                return empty
             alignment = result.alignment
-            return {
-                "matched": result.matched, "probe": result.probe_overlap,
-                "reference": result.reference_overlap, "score": result.score,
-                "rotation": None if alignment is None else degrees(alignment.rotation),
+            shift = None
+            if alignment is not None and center is not None:
                 # Displacement of the probe's center: the translation alone
                 # depends on the rotation, which turns about the image origin.
-                "shift": None if alignment is None or center is None
-                else float(np.hypot(*(alignment.apply(center)-center)[0])),
-            }
+                c, s = np.cos(alignment.angle), np.sin(alignment.angle)
+                x, y = center[0]
+                moved = (c*x - s*y + alignment.dx, s*x + c*y + alignment.dy)
+                shift = float(np.hypot(moved[0]-x, moved[1]-y))
+            return dict(empty, matched=stage.matched_count, score=result.similarity,
+                        rotation=None if alignment is None else degrees(alignment.angle), shift=shift)
 
-        before = values(None if match is None else match.before)
-        after = values(None if match is None else match.after)
-        formats = {"score": "{:.3f}", "rotation": "{:+.1f}°", "shift": "{:.1f} px"}
+        before = values(None if comparison is None else comparison.before)
+        after = values(None if comparison is None else comparison.after)
+        formats = {"score": "{:.1f}", "rotation": "{:+.1f}°", "shift": "{:.1f} px"}
         for key, cells in self.cells.items():
             fmt = formats.get(key, "{:,}")
             pair = (before[key], after[key])
             for cell, value in zip(cells, pair):
                 cell.setText("—" if value is None else fmt.format(value))
             cells[2].setStyleSheet("")
-            if key in ("rotation", "shift") or None in pair:
-                # Alignments are descriptive; a difference is not better or worse.
+            if key in ("rotation", "shift", "detected") or None in pair:
+                # Alignments and detection counts are descriptive; more
+                # detections are not better by themselves.
                 cells[2].setText("—")
                 continue
             delta = pair[1]-pair[0]
-            text = ("{:.3f}" if key == "score" else "{:,}").format(abs(delta))
+            text = ("{:.1f}" if key == "score" else "{:,}").format(abs(delta))
             cells[2].setText(("+" if delta >= 0 else "−") + text)
             if key in ("matched", "score") and abs(delta) > 1e-12:
                 cells[2].setStyleSheet(f"color: {'#13866A' if delta > 0 else COLORS.error};")
-        if match is not None:
-            for key, result in (("before", match.before), ("after", match.after)):
-                if not result.skipped and result.alignment is None:
+        if comparison is not None:
+            for key, stage in (("before", comparison.before), ("after", comparison.after)):
+                if not stage.match.skipped and stage.match.alignment is None:
                     self.cells["rotation"][0 if key == "before" else 1].setText(TEXT["matching_no_alignment"])
 
     def _refresh_view(self) -> None:
@@ -474,14 +481,15 @@ class MatchingPage(QWidget):
         if self._outcome is None:
             self.pair_view.set_images(probe_image, self._reference_image, captions=captions)
             return
-        comparison = self._comparison()
-        side = comparison.before if before else comparison.after
-        result = self._outcome.match.before if before else self._outcome.match.after
-        features = side.extraction.features
-        reference = self._outcome.reference.features.extraction.features
+        comparison = self._outcome.comparison
+        stage = comparison.before if before else comparison.after
+        result = stage.match
+        # Pair indices refer to the descriptor-bearing minutiae on both sides.
+        features = stage.features.extraction.features
+        reference = comparison.reference.extraction.features
         probe_points = [] if features is None else [(m.x, m.y) for m in features.minutiae]
         reference_points = [] if reference is None else [(m.x, m.y) for m in reference.minutiae]
-        count = f"{result.matched:,} {TEXT['matching_pairs']}"
+        count = f"{len(result.pairs):,} {TEXT['matching_pairs']}"
         self.pair_view.set_images(probe_image, self._reference_image, probe_points, reference_points,
                                   result.pairs, captions=(captions[0] + " · " + count, captions[1]))
 
