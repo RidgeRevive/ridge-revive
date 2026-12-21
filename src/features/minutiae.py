@@ -9,7 +9,7 @@ from src.features.masking import valid_centers
 from src.features.skeletonization import SkeletonMap, skeletonize_pair
 from src.features.types import Minutia, MinutiaType
 
-_STEPS = 3
+DEFAULT_TRACE_STEPS = 2
 _RING = ((-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1))
 
 
@@ -31,20 +31,20 @@ def _neighbors(pixels: Mask, y: int, x: int):
             yield y + dy, x + dx
 
 
-def _branches(pixels: Mask, y: int, x: int, count: int):
-    """Reject short, merging or immediately branching arms within three steps."""
+def _branches(pixels: Mask, y: int, x: int, count: int, steps: int):
+    """Reject short, merging or immediately branching arms within the trace."""
     seen = {(y, x)}
     arms = []
     for current in _neighbors(pixels, y, x):
         previous = (y, x)
         length = 0.0
-        for step in range(_STEPS):
+        for step in range(steps):
             if current in seen:
                 return None
             seen.add(current)
             cy, cx = current
             length += hypot(cy - previous[0], cx - previous[1])
-            if step + 1 < _STEPS:
+            if step + 1 < steps:
                 onward = [p for p in _neighbors(pixels, cy, cx) if p != previous]
                 if len(onward) != 1:
                     return None
@@ -53,7 +53,7 @@ def _branches(pixels: Mask, y: int, x: int, count: int):
     return arms if len(arms) == count else None
 
 
-def _extract(item: SkeletonMap, centers: Mask) -> MinutiaeResult:
+def _extract(item: SkeletonMap, centers: Mask, steps: int) -> MinutiaeResult:
     if item.skip_reason or not centers.any():
         return MinutiaeResult(centers, (), item.skip_reason or "No verified trace neighborhood")
 
@@ -65,7 +65,7 @@ def _extract(item: SkeletonMap, centers: Mask) -> MinutiaeResult:
     points = []
     for i in np.flatnonzero((cn == 1) | (cn == 3)):
         y, x = int(ys[i]), int(xs[i])
-        arms = _branches(pixels, y, x, int(cn[i]))
+        arms = _branches(pixels, y, x, int(cn[i]), steps)
         if not arms:
             continue
         # Endings point inward. At a fork choose the arm opposite the closest
@@ -83,9 +83,13 @@ def _extract(item: SkeletonMap, centers: Mask) -> MinutiaeResult:
     return MinutiaeResult(centers, tuple(points), None)
 
 
-def extract_minutiae_pair(result: RestorationResult) -> tuple[MinutiaeResult, MinutiaeResult]:
+def extract_minutiae_pair(
+    result: RestorationResult, *, steps: int = DEFAULT_TRACE_STEPS
+) -> tuple[MinutiaeResult, MinutiaeResult]:
     """Extract endings and forks on the shared before/after skeleton support."""
+    if type(steps) is not int or steps < 2:
+        raise ValueError("Trace length must be an integer of at least two pixels")
     before, after = skeletonize_pair(result)
-    centers = valid_centers(before.eligible, _STEPS)
+    centers = valid_centers(before.eligible, steps)
     centers.setflags(write=False)
-    return _extract(before, centers), _extract(after, centers)
+    return _extract(before, centers, steps), _extract(after, centers, steps)

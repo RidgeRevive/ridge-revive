@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from src.common.contracts import DamageType, RestorationRequest, RestorationResult, Severity
-from src.features.descriptor import describe_pair
+from src.features.descriptor import describe_pair, describe_with_detections
 from src.features.types import MinutiaType
 
 
@@ -44,8 +44,8 @@ class DescriptorTests(unittest.TestCase):
         np.testing.assert_allclose(before.features.descriptors, after.features.descriptors)
 
     def test_full_support_including_interpolation_and_prior_filters(self):
-        # 3 ridge + 2 stable thinning + 3 trace + 13 descriptor = 21.
-        for distance, expected in ((21, [70]), (22, [30, 70])):
+        # 3 ridge + 2 stable thinning + 2 trace + 7 descriptor = 14.
+        for distance, expected in ((14, [70]), (15, [30, 70])):
             self.extra.fill(False)
             self.extra[50-distance, 30-distance] = True
             for output in self.describe():
@@ -61,14 +61,14 @@ class DescriptorTests(unittest.TestCase):
             self.assertEqual(left.features, right.features)
 
     def test_empty_features_when_endings_are_too_close_to_border(self):
-        self.image[50, 15:86] = 10
+        self.image[50, 12:89] = 10
         for output in self.describe():
             self.assertFalse(output.skipped)
             self.assertEqual(output.features.descriptors, ())
             self.assertEqual(output.features.minutiae, ())
 
     def test_unavailable_support_skips_both(self):
-        self.extra[:35] = self.extra[66:] = True
+        self.extra[:37] = self.extra[64:] = True
         for output in self.describe():
             self.assertIn("descriptor", output.skip_reason)
             self.assertIsNone(output.features)
@@ -79,3 +79,22 @@ class DescriptorTests(unittest.TestCase):
         before, after = self.describe(np.full_like(self.image, 100))
         self.assertFalse(before.skipped)
         self.assertTrue(after.skipped)
+
+    def test_variable_ring_support_includes_interpolation_margin(self):
+        request = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, self.excluded)
+        for outer in (3, 6, 9, 12):
+            radii = (outer // 3, 2 * outer // 3, outer)
+            for offset, count in ((8 + outer, 1), (9 + outer, 2)):
+                mask = self.extra.copy()
+                mask[50-offset, 30-offset] = True
+                result = RestorationResult(request, self.image, mask)
+                for _, output in describe_with_detections(result, radii=radii):
+                    self.assertEqual(len(output.features.descriptors), count)
+                    self.assertEqual(len(output.features.descriptors[0]), 25)
+
+    def test_reject_invalid_rings(self):
+        request = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, self.excluded)
+        result = RestorationResult(request, self.image, self.extra)
+        for radii in ((1, 2), (0, 2, 3), (1, 3, 2), (1, 2, 2), (True, 2, 3)):
+            with self.assertRaises(ValueError):
+                describe_with_detections(result, radii=radii)
