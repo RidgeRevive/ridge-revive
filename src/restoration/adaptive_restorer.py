@@ -1,9 +1,12 @@
 """Apply one mask-aware restoration policy without changing coordinates."""
+from functools import partial
+
 import cv2
 import numpy as np
 
 from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, RestorationResult
 from src.preprocessing.segmentation import segment_foreground
+from src.restoration.fine_blur import sharpen_fine_blur, use_fine_blur
 from src.restoration.morphology import refine_foreground
 from src.restoration.strategy import select_strategy
 
@@ -155,7 +158,17 @@ class AdaptiveRestorer:
         foreground = raw & refine_foreground(raw, excluded, kernel_size=3)
         target &= foreground
         if request.damage_type == DamageType.NOISE:
-            target &= ~_flat_runs(image, excluded)
+            eligible = ~excluded & foreground & ~_flat_runs(image, excluded)
+            target &= eligible
+            if request.damage_mask is not None:
+                # Pixels outside the damage mask are unaffected by contract.
+                # Selected like the target, they show how each noise pass
+                # would treat this print's undamaged ridges; never written.
+                outside = ~excluded & foreground & ~request.damage_mask
+                policy = partial(policy, control=eligible & outside, outside=outside)
+        elif request.damage_type == DamageType.BLUR and use_fine_blur(request, foreground):
+            target &= ~(_flat_regions(image, excluded) | _flat_runs(image, excluded))
+            policy = sharpen_fine_blur
         elif request.damage_type == DamageType.LOW_CONTRAST:
             target &= ~_flat_regions(image, excluded)
         if not target.any():
