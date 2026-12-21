@@ -1,6 +1,7 @@
 """Mask-aware Guo-Hall thinning for paired ridge maps."""
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
 from src.common.contracts import Mask, RestorationResult
@@ -37,15 +38,17 @@ _TABLES = (_deletion_table(protect_east=True), _deletion_table(protect_east=Fals
 _OFFSETS = ((-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1))
 
 
-def _thin_pass(pixels: Mask, centers: Mask, table: Mask) -> bool:
+def _thin_pass(pixels: Mask, centers: Mask, table: Mask) -> Mask:
     """Read only verified neighborhoods, then delete simultaneously."""
     y, x = np.nonzero(pixels & centers)
     pattern = np.zeros(y.size, dtype=np.uint8)
     for bit, (dy, dx) in enumerate(_OFFSETS):
         pattern |= pixels[y + dy, x + dx].astype(np.uint8) << bit
     remove = table[pattern]
-    pixels[y[remove], x[remove]] = False
-    return bool(remove.any())
+    deleted = np.zeros_like(pixels)
+    deleted[y[remove], x[remove]] = True
+    pixels[deleted] = False
+    return deleted
 
 
 def skeletonize_pair(result: RestorationResult) -> tuple[SkeletonMap, SkeletonMap]:
@@ -54,16 +57,29 @@ def skeletonize_pair(result: RestorationResult) -> tuple[SkeletonMap, SkeletonMa
     eligible = maps[0].eligible
     images = [item.ridges.copy() for item in maps]
 
-    # Each subiteration reads the previous 3x3 neighborhood. Even an
-    # unchanged decision depends on that neighborhood, including the last pass.
-    changed = True
-    while changed and eligible.any() and any(image.any() for image in images):
-        changed = False
-        for table in _TABLES:
-            eligible = valid_centers(eligible, 1)
+    # Run both rules everywhere once. A previously checked decision can
+    # change only if its 3x3 neighborhood changed since that rule last ran.
+    # Keep separate work masks because the rules alternate.
+    pending = [eligible.copy(), eligible.copy()]
+    kernel = np.ones((3, 3), np.uint8)
+    while any(mask.any() for mask in pending) and any(image.any() for image in images):
+        for i, table in enumerate(_TABLES):
+            active = pending[i] & eligible
+            pending[i].fill(False)
+            if not active.any():
+                continue
+            safe = active & valid_centers(eligible, 1)
+            # Never read invalid neighbors. Losing eligibility is not a ridge
+            # deletion: it must not create artificial endpoints in the input.
+            eligible = eligible & (~active | safe)
+            deleted = np.zeros_like(eligible)
             for image in images:
-                changed |= _thin_pass(image, eligible, table)
+                deleted |= _thin_pass(image, safe, table)
                 image &= eligible
+            if deleted.any():
+                affected = cv2.dilate(deleted.astype(np.uint8), kernel) != 0
+                for mask in pending:
+                    mask |= affected
 
     eligible.setflags(write=False)
 

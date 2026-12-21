@@ -44,13 +44,17 @@ def _describe(image: Gray, detections: MinutiaeResult, centers: np.ndarray) -> E
     return ExtractionResult(FeatureSet(tuple(points), tuple(rows)))
 
 
-def describe_pair(result: RestorationResult) -> tuple[ExtractionResult, ExtractionResult]:
-    """Return aligned 25-value rows and their minutiae, including type and quality.
-
-    The same eroded detection mask gates both images. Type, orientation and
-    quality remain in the corresponding Minutia for geometric matching.
-    """
+def describe_with_detections(
+    result: RestorationResult,
+) -> tuple[tuple[MinutiaeResult, ExtractionResult], tuple[MinutiaeResult, ExtractionResult]]:
+    """Return detections and descriptors together for each image in one pass."""
     before, after = extract_minutiae_pair(result)
     centers = valid_centers(before.centers, _SUPPORT)
-    return (_describe(result.request.image, before, centers),
-            _describe(result.restored, after, centers))
+    return ((before, _describe(result.request.image, before, centers)),
+            (after, _describe(result.restored, after, centers)))
+
+
+def describe_pair(result: RestorationResult) -> tuple[ExtractionResult, ExtractionResult]:
+    """Return 25-value rows and their corresponding minutiae for both images."""
+    (_, left), (_, right) = describe_with_detections(result)
+    return left, right

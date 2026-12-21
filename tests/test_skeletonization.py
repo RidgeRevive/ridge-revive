@@ -27,8 +27,8 @@ class SkeletonTests(unittest.TestCase):
         before, after = self.detect(restored)
         self.assertIs(before.eligible, after.eligible)
         expected = np.zeros_like(self.excluded)
-        # Radius 3 for ridges, two deletion cycles and a final stable cycle.
-        expected[9:-9, 9:-9] = True
+        # Radius 3 for ridges and two full passes. Later changes are interior.
+        expected[5:-5, 5:-5] = True
         np.testing.assert_array_equal(before.eligible, expected)
         self.assertTrue(before.skeleton[40, 24:57].all())
         self.assertFalse(before.skeleton[np.arange(81) != 40].any())
@@ -101,3 +101,18 @@ class SkeletonTests(unittest.TestCase):
         self.assertIsNone(before.skip_reason)
         self.assertTrue(after.skip_reason)
         self.assertFalse(after.skeleton.any())
+
+    def test_local_updates_near_exclusions_never_use_unverified_pixels(self):
+        self.image[20:61, 20:61] = 10
+        self.extra[36:45, 40] = True
+        self.excluded[22, 23] = True
+        invalid = self.extra | self.excluded
+        self.image[invalid] = 0
+        first = self.detect()
+        self.image[invalid] = 255
+        for left, right in zip(first, self.detect()):
+            np.testing.assert_array_equal(left.eligible, right.eligible)
+            np.testing.assert_array_equal(left.skeleton, right.skeleton)
+            self.assertFalse(left.skeleton[~left.eligible].any())
+            self.assertFalse(left.eligible[36:45, 35:46].any())
+            self.assertTrue(left.eligible[5, 5])
