@@ -39,9 +39,12 @@ Policy = Callable[[RestorationRequest, Mask, Mask], tuple[Gray, Mask]]
 
 
 def _noise(request: RestorationRequest, foreground: Mask, target: Mask,
-           *, level: int) -> tuple[Gray, Mask]:
+           *, level: int, control: Mask | None = None,
+           outside: Mask | None = None) -> tuple[Gray, Mask]:
     # Background blocks filtering but does not become a matching exclusion.
-    return restore_noise(request.image, request.exclusion_mask, foreground, target, level)
+    # ``control``: undamaged pixels selected like the target, read only.
+    return restore_noise(request.image, request.exclusion_mask, foreground, target, level,
+                         control, outside)
 
 
 def _robust_range(values: np.ndarray, percentile: float) -> tuple[float, float]:
