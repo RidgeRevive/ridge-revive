@@ -16,6 +16,9 @@ from src.classification import (
     split_by_subject,
     write_manifest,
 )
+from src.classification.inference import (DEFAULT_UNSAFE_CONFIDENCE, UNSAFE_LABELS,
+                                         choose_damage)
+from src.classification.model import DAMAGE_CLASSES
 from src.classification.prepare import prepare_dataset, subject_from_name
 from src.common.contracts import DamageType as D, Severity as S
 
@@ -171,6 +174,60 @@ class MetricsTests(unittest.TestCase):
             classification_metrics([], [], 2)
         with self.assertRaises(ValueError):
             classification_metrics([0], [2], 2)
+
+
+
+
+class ConfidenceGateTests(unittest.TestCase):
+    @staticmethod
+    def probs(**values):
+        p = np.zeros(len(DAMAGE_CLASSES))
+        for name, v in values.items():
+            p[DAMAGE_CLASSES.index(D(name))] = v
+        return p
+
+    def label(self, p, tau):
+        index, review = choose_damage(p, tau)
+        return DAMAGE_CLASSES[index], review
+
+    def test_confident_unsafe_label_is_kept(self):
+        self.assertEqual(self.label(self.probs(scratch=0.9, noise=0.1), 0.7), (D.SCRATCH, False))
+
+    def test_unsure_unsafe_label_falls_back_to_best_damage_label(self):
+        p = self.probs(scratch=0.5, partial_missing=0.3, noise=0.15, clean=0.05)
+        self.assertEqual(self.label(p, 0.7), (D.NOISE, False))
+
+    def test_unsure_unsafe_label_is_never_turned_into_clean(self):
+        p = self.probs(scratch=0.45, clean=0.35, noise=0.2)
+        self.assertEqual(self.label(p, 0.7), (D.SCRATCH, True))
+
+    def test_safe_label_and_disabled_gate_use_argmax(self):
+        self.assertEqual(self.label(self.probs(blur=0.4, noise=0.35, scratch=0.25), 0.7), (D.BLUR, False))
+        self.assertEqual(self.label(self.probs(scratch=0.6, clean=0.4), None), (D.SCRATCH, False))
+
+    def test_threshold_is_inclusive_and_validated(self):
+        p = self.probs(partial_missing=0.7, clean=0.3)
+        self.assertEqual(self.label(p, 0.7), (D.PARTIAL_MISSING, False))
+        with self.assertRaises(ValueError):
+            choose_damage(p, 1.5)
+        with self.assertRaises(ValueError):
+            choose_damage(np.ones(3), 0.7)
+
+    def test_defaults(self):
+        self.assertEqual(set(UNSAFE_LABELS), {D.SCRATCH, D.PARTIAL_MISSING})
+        self.assertTrue(0.0 < DEFAULT_UNSAFE_CONFIDENCE < 1.0)
+
+    def test_review_prediction_blocks_the_whole_image(self):
+        shape = (8, 10)
+        review = DamagePrediction.unlocalized(shape, D.SCRATCH, S.MILD, 0.45, needs_review=True)
+        self.assertTrue(review.needs_review)
+        self.assertTrue(review.exclusion_mask.all())
+        self.assertTrue(review.to_request(np.zeros(shape, np.uint8)).exclusion_mask.all())
+        damaged = DamagePrediction(D.NOISE, S.MILD, None, np.zeros(shape, bool), 0.4, True)
+        self.assertTrue(damaged.exclusion_mask.all())
+        self.assertFalse(DamagePrediction.unlocalized(shape, D.NOISE, S.MILD, 0.6).needs_review)
+        with self.assertRaises(TypeError):
+            DamagePrediction(D.NOISE, S.MILD, None, np.zeros(shape, bool), 0.4, "yes")
 
 
 if __name__ == "__main__":

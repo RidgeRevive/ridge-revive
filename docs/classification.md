@@ -64,3 +64,46 @@ matrices to `models/damage_classifier.metrics.json`.
 The baseline CNN has no localization head, so scratch and partial-missing
 predictions conservatively exclude the whole image from matching. A future
 localization model may supply aligned boolean masks to retain verified regions.
+
+### Confidence gate for unsafe labels
+
+Because a scratch or partial-missing prediction excludes the whole image,
+`TorchDamageClassifier` only reports such a label automatically when its
+softmax probability is at least `unsafe_confidence` (default `0.7`). Below
+that, `choose_damage` applies a fallback:
+
+* the most probable *damage* label among blur, noise and low contrast is
+  reported instead;
+* a low-confidence prediction is never turned into `clean`: if `clean` would
+  be the most probable remaining label, the unsafe label is kept (the whole
+  image stays excluded) and `needs_review` is set on the `DamagePrediction`,
+  so a person decides. `needs_review` always blocks matching.
+
+Pass `unsafe_confidence=None` for the plain argmax.
+
+**How the threshold was chosen.** Only the validation subjects (2, 8, 11,
+13, 22; seed-42 split) were used: the candidates 0.5, 0.6, 0.7, 0.8 and 0.9
+were swept and the value with the highest validation damage accuracy was kept
+(0.6312, 0.6388, **0.6538**, 0.6388, 0.6112). The test subjects (7, 10, 17,
+21) were only used afterwards to report the result.
+`scripts/check_confidence_gate.py` repeats the selection and all numbers
+below with the real checkpoint.
+
+Results on the test subjects (600 damaged probes; end to end means
+prediction -> unlocalized request -> AdaptiveRestorer -> logistic matcher,
+Person 4's protocol):
+
+| Rule | Damage accuracy | Probes that cannot be matched | Genuine rejection (incl. unmatched) | False accepts |
+|---|---|---|---|---|
+| Plain argmax | 64.8% | 338 / 600 | 60.2% | 0 / 262 |
+| Gate at 0.7 | 66.4% | 221 / 600 | 40.8% | 0 / 379 |
+| Dataset masks (user-painted, upper bound) | - | 89 / 600 | 18.0% | 0 |
+
+On these subjects the gate changed 136 test (215 validation) predictions, all
+to a damage label: no prediction fell back towards clean and none needed
+review. Undamaged images wrongly excluded drop from 36% to 15%. The cost is
+that more real scratch or partial-missing images go unflagged (10% to 32%);
+none of them caused a false accept. Most remaining unmatched probes are real
+scratch and partial-missing images, which the gate keeps excluded:
+localization (or a user-painted mask in the app's mask editor) is the
+remaining fix.

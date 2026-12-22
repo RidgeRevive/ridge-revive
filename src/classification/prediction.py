@@ -25,7 +25,8 @@ class DamagePrediction:
 
     ``exclusion_mask`` is always required. When a scratch or missing region
     cannot be localized, use :meth:`unlocalized`; it blocks matching instead
-    of pretending that the whole image is verified.
+    of pretending that the whole image is verified. ``needs_review`` marks a
+    label that could not be decided automatically and also blocks matching.
     """
 
     damage_type: DamageType
@@ -33,6 +34,7 @@ class DamagePrediction:
     damage_mask: Mask | None
     exclusion_mask: Mask
     confidence: float
+    needs_review: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.damage_type, DamageType):
@@ -53,9 +55,16 @@ class DamagePrediction:
         shape = self.exclusion_mask.shape
         if len(shape) != 2 or not all(shape):
             raise ValueError("masks must be nonempty H x W arrays")
+        if not isinstance(self.needs_review, (bool, np.bool_)):
+            raise TypeError("needs_review must be a bool")
         excluded = _mask_copy(self.exclusion_mask, shape, "exclusion_mask")
         damage = _mask_copy(self.damage_mask, shape, "damage_mask")
-        if self.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING):
+        if self.needs_review:
+            # The label could not be decided automatically: nothing is
+            # verified until a person reviews the image.
+            excluded = np.ones(shape, dtype=np.bool_)
+            excluded.flags.writeable = False
+        elif self.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING):
             if damage is None or not damage.any():
                 excluded = np.ones(shape, dtype=np.bool_)
                 excluded.flags.writeable = False
@@ -66,6 +75,7 @@ class DamagePrediction:
         object.__setattr__(self, "damage_mask", damage)
         object.__setattr__(self, "exclusion_mask", excluded)
         object.__setattr__(self, "confidence", confidence)
+        object.__setattr__(self, "needs_review", bool(self.needs_review))
 
     @classmethod
     def unlocalized(
@@ -74,8 +84,13 @@ class DamagePrediction:
         damage_type: DamageType,
         severity: Severity,
         confidence: float,
+        needs_review: bool = False,
     ) -> "DamagePrediction":
-        """Build a prediction when the model has no localization head."""
+        """Build a prediction when the model has no localization head.
+
+        ``needs_review`` marks a label the classifier could not decide; the
+        whole image then stays excluded until a person reviews it.
+        """
         if len(shape) != 2 or not all(isinstance(v, int) and v > 0 for v in shape):
             raise ValueError("shape must contain positive height and width")
         # Scratch and missing areas are unsafe without localization. Other
@@ -87,6 +102,7 @@ class DamagePrediction:
             None,
             np.full(shape, unsafe, dtype=np.bool_),
             confidence,
+            needs_review,
         )
 
     def to_request(self, image: np.ndarray) -> RestorationRequest:
