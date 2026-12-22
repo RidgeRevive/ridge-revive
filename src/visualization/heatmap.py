@@ -1,5 +1,11 @@
 """Block-wise quality heatmaps for regional damage analysis.
 
+A quality heatmap measures how clear the ridges look (or how sharp the
+image is) in each block. It is NOT AI damage detection: a block can score
+low because the print is naturally faint, and localized damage can be small
+enough to leave a block's mean high. Detected damage is drawn by
+``src.visualization.damage_heatmap`` from the localizer's damage mask.
+
 The image is split into square blocks. Each block is scored from per-pixel
 maps computed once on the whole image, counting only pixels whose filter
 footprint is fully eligible. Blocks with too little eligible area get NaN:
@@ -19,6 +25,10 @@ from src.common.contracts import Gray, Mask
 from src.quality.metrics import CLARITY_RADIUS, _validate, coherence_map, footprint_mask
 
 METRICS = ("clarity", "sharpness")
+METRIC_LABELS = {
+    "clarity": "Ridge clarity (orientation coherence, 0-1; quality, not damage detection)",
+    "sharpness": "Sharpness (Laplacian variance; quality, not damage detection)",
+}
 _GRAY = np.array([128, 128, 128], np.uint8)
 
 
@@ -104,7 +114,7 @@ def comparison_figure(
     eligible: Mask,
     block: int = 16,
     metric: str = "clarity",
-    title: str = "Ridge clarity before / after restoration",
+    title: str = "Quality heatmap (ridge clarity) before / after restoration",
 ) -> Figure:
     """Side-by-side before/after heatmap figure sharing one color scale.
 
@@ -128,6 +138,8 @@ def comparison_figure(
         ax.set_title(f"{name} (mean {metric}: {mean})")
         ax.axis("off")
     fig.colorbar(ScalarMappable(Normalize(vmin, vmax), colormaps["RdYlGn"]),
-                 ax=list(axes), shrink=0.8, label=metric)
+                 ax=list(axes), shrink=0.8, label=METRIC_LABELS.get(metric, metric))
     fig.suptitle(title)
+    fig.text(0.5, 0.01, "Quality map, not AI damage detection. Same color scale for both images; "
+             "gray blocks have too few verified pixels to score.", ha="center", fontsize=8)
     return fig
