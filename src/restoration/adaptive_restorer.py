@@ -8,7 +8,7 @@ from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, Res
 from src.preprocessing.segmentation import segment_foreground
 from src.restoration.fine_blur import sharpen_fine_blur, use_fine_blur
 from src.restoration.morphology import refine_foreground
-from src.restoration.ridge_reconstruction import reconstruct_blurred_ridges, reconstruction_region
+from src.restoration.ridge_reconstruction import can_deblur, deblur
 from src.restoration.strategy import select_strategy
 
 
@@ -152,6 +152,14 @@ class AdaptiveRestorer:
         if not target.any():
             return unchanged()
 
+        if can_deblur(request):
+            return RestorationResult(request, deblur(request), excluded)
+
+        if (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
+                and request.damage_mask is not None and request.damage_mask.all()):
+            # No safe context for localized deconvolution.
+            return unchanged()
+
         # A standard deviation of two gray levels can already be meaningful
         # for low contrast. Other paths retain the segmentation default.
         threshold = 4.0 if request.damage_type == DamageType.LOW_CONTRAST else 100.0
@@ -171,13 +179,6 @@ class AdaptiveRestorer:
                 # would treat this print's undamaged ridges; never written.
                 outside = ~excluded & foreground & ~request.damage_mask
                 policy = partial(policy, control=eligible & outside, outside=outside)
-        elif (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
-              and request.damage_mask is not None):
-            # Severe blur leaves no ridge oscillation to sharpen: regrow the
-            # ridges from the verified context instead. The segmenter misses
-            # the flattened part of the print, so the target is the print hull.
-            target = scope & reconstruction_region(foreground, request)
-            policy = reconstruct_blurred_ridges
         elif request.damage_type == DamageType.BLUR and use_fine_blur(request, foreground):
             target &= ~(_flat_regions(image, excluded) | _flat_runs(image, excluded))
             policy = sharpen_fine_blur

@@ -446,9 +446,9 @@ class CommandCenter(QWidget):
         self._refresh_detection()
 
     @staticmethod
-    def _method_text(damage: DamageType, severity: Severity) -> str:
+    def _method_text(damage: DamageType, severity: Severity, request=None) -> str:
         """Ask the restoration module which policy it would run for these labels."""
-        probe = RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
+        probe = request or RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
         try:
             plan = describe_restoration(probe)
         except Exception:
@@ -475,7 +475,7 @@ class CommandCenter(QWidget):
         loaded = self.viewport_panel.viewport.image_loaded
         values = {}
         if damage is not None and severity is not None:
-            values["method"] = self._method_text(damage, severity)
+            values["method"] = self._method_text(damage, severity, self._prepared[0] if self._prepared else None)
         if damage is None or severity is None:
             controls.set_detection({}, "")
             return

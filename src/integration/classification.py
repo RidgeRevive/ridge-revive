@@ -342,9 +342,12 @@ def describe_restoration(request: RestorationRequest) -> RestorationPlan:
     from src.common.contracts import DamageType, Severity
     from src.restoration.strategy import select_strategy
 
-    if request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE:
-        # AdaptiveRestorer regrows severe localized blur from the verified context.
-        return RestorationPlan("ridge_reconstruction", (), True)
+    from src.restoration.ridge_reconstruction import can_deblur
+    if can_deblur(request):
+        return RestorationPlan("deblur", (), True)
+    if (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
+            and request.damage_mask is not None and request.damage_mask.all()):
+        return RestorationPlan("none", (), False)
     policy = select_strategy(request)
     if policy is None:
         return RestorationPlan("none", (), False)

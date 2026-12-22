@@ -61,7 +61,7 @@ class FineBlurTests(unittest.TestCase):
 
     def test_no_evidence_or_severe(self):
         clean, image = self.pair(3.2)
-        # Severe blur is not sharpened here: it goes to ridge reconstruction
+        # Severe blur is not sharpened here: localized blur has separate tests
         # (tests/test_ridge_reconstruction.py).
         for source, severity in ((clean, Severity.MILD), (np.full_like(image, 128), Severity.MODERATE)):
             result = self.restore(source, severity)

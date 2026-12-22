@@ -1,12 +1,13 @@
-"""Severe localized blur: ridges are regrown from the verified context."""
+"""Localized Gaussian blur should not generate periodic stripes."""
 import unittest
 
 import cv2
 import numpy as np
 
 from src.common.contracts import DamageType, RestorationRequest, Severity
+from src.features.masking import prepare_masks
 from src.restoration import AdaptiveRestorer
-from src.restoration.ridge_reconstruction import MARK_RADIUS
+from src.integration.classification import describe_restoration
 
 
 class RidgeReconstructionTests(unittest.TestCase):
@@ -26,22 +27,23 @@ class RidgeReconstructionTests(unittest.TestCase):
                                      self.none if excluded is None else excluded)
         return AdaptiveRestorer().restore(request)
 
-    @staticmethod
-    def detail(image):
-        work = image.astype(np.float64)
-        return work - cv2.GaussianBlur(work, (0, 0), 4)
+    def test_local_deblur_reduces_error_without_touching_context(self):
+        for severity, sigma in ((Severity.MODERATE, 1.5), (Severity.SEVERE, 2.5)):
+            damaged = np.where(self.damage, cv2.GaussianBlur(self.clean, (0, 0), sigma), self.clean)
+            req = RestorationRequest(damaged, DamageType.BLUR, severity, self.damage, self.none)
+            self.assertEqual(describe_restoration(req).method, "deblur")
+            result = AdaptiveRestorer().restore(req)
+            masks = prepare_masks(result, detector_radius=1, descriptor_radius=2)
+            self.assertFalse(masks.eligible[self.damage].any())
+            self.assertFalse(masks.centers[:, 38:90].any())
+            self.assertTrue(masks.centers[:, 10:30].any())
+            out = result.restored
+            self.assertLess(cv2.norm(out, self.clean), cv2.norm(damaged, self.clean))
+            np.testing.assert_array_equal(out[~self.damage], damaged[~self.damage])
 
-    def test_regrows_ridges_that_follow_the_context(self):
-        result = self.restore()
-        inside = self.damage & (self.y > 8) & (self.y < 120)
-        before = np.corrcoef(self.detail(self.image)[inside], self.detail(self.clean)[inside])[0, 1]
-        after = np.corrcoef(self.detail(result.restored)[inside], self.detail(self.clean)[inside])[0, 1]
-        self.assertLess(abs(before), 0.3)
-        self.assertGreater(after, 0.6)
-        # Ridge contrast comes back inside; pixels outside the damage are untouched.
-        self.assertGreater(result.restored[inside].std(), 3 * self.image[inside].std())
-        np.testing.assert_array_equal(result.restored[~self.damage], self.image[~self.damage])
-        self.assertTrue(result.matching_mask().all())
+    def test_flat_gap_is_not_filled_with_synthetic_ridges(self):
+        flat = np.where(self.damage, 128, self.clean).astype(np.uint8)
+        np.testing.assert_array_equal(self.restore(image=flat).restored, flat)
 
     def test_excluded_values_are_never_read_and_marks_stay_in_the_footprint(self):
         excluded = (abs(self.x - 64) <= 1) & (abs(self.y - 64) <= 1)
@@ -53,9 +55,8 @@ class RidgeReconstructionTests(unittest.TestCase):
         keep = ~excluded
         np.testing.assert_array_equal(first.restored[keep], second.restored[keep])
         np.testing.assert_array_equal(second.restored[excluded], altered[excluded])
-        footprint = np.maximum(abs(self.x - 64), abs(self.y - 64)) <= MARK_RADIUS + 1
-        self.assertFalse((first.exclusion_mask & ~(footprint & self.damage | excluded)).any())
-        self.assertTrue(first.exclusion_mask[excluded].all())
+        np.testing.assert_array_equal(first.exclusion_mask, excluded)
+        np.testing.assert_array_equal(first.restored, self.image)
 
     def test_without_verified_context_the_image_is_unchanged(self):
         everything = np.ones(self.clean.shape, bool)

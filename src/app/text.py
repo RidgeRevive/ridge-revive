@@ -286,7 +286,7 @@ TEXT = MappingProxyType({
     "classification_done_activity": "AI damage detection finished: {damage} · {severity} ({confidence}).",
     "classification_unavailable_activity": "Automatic damage detection is unavailable. {message}",
     "method_noise": "Noise suppression", "method_contrast": "Contrast stretch",
-    "method_blur": "Ridge-band sharpening", "method_ridge_reconstruction": "Ridge reconstruction from the surrounding ridges", "method_none_clean": "No pixel edits (clean)",
+    "method_blur": "Ridge-band sharpening", "method_deblur": "Local Gaussian deblur (estimate)", "method_none_clean": "No pixel edits (clean)",
     "method_none_exclude": "No pixel edits · damaged area excluded",
     "method_with_severity": "{method} · {severity}",
     "labels_automatic": "AI labels: {damage} · {severity} ({confidence} confidence)",
