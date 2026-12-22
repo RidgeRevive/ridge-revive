@@ -91,6 +91,21 @@ class LocalizerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             TorchDamageLocalizer(self.path)
 
+    def test_class_cutoffs_preserve_secondary_exclusions(self):
+        torch.save(dict(self.data, localization_thresholds={"noise": .15}), self.path)
+        adapter = TorchDamageLocalizer(self.path)
+        self.assertTrue(adapter.localize(self.image, D.NOISE, S.MILD).all())
+        primary, unsafe = adapter.localize_with_exclusions(self.image, D.BLUR, S.MILD)
+        self.assertFalse(primary.any())
+        self.assertTrue(unsafe.all())
+
+    def test_reject_relaxed_or_invalid_class_cutoffs(self):
+        for values in ({"scratch": .11}, {"partial_missing": .2}, {"missing": .1},
+                       {"blur": float("nan")}, {"noise": 0}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                torch.save(dict(self.data, localization_thresholds=values), self.path)
+                TorchDamageLocalizer(self.path)
+
     def test_input_validation(self):
         adapter = TorchDamageLocalizer(self.path)
         with self.assertRaises(TypeError):
