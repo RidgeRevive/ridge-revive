@@ -316,6 +316,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(matching.running)
         self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
 
+    def test_view_minutiae_draws_the_shown_comparison_and_retires_with_it(self):
+        from src.app.pages.matching_page import MinutiaeDialog
+        matching = self.window.matching_page
+        matching.show_dialogs = False
+        self.assertFalse(matching.minutiae_button.isEnabled())
+        self.assertFalse(matching.view_minutiae())
+        self.restore(impression(finger(0), 0, 0, (5, 4), noise=40))
+        matching.set_reference(finger(0))
+        matching.set_reference_exclusion(np.zeros(finger(0).shape, bool))
+        self.assertTrue(matching.start_match())
+        self.assertTrue(self.wait(lambda: not matching.running))
+        outcome = matching.outcome
+        # The drawing uses the exact inputs that produced the shown scores.
+        self.assertIs(outcome.probe, self.page.integration_result.restoration)
+        self.assertTrue(matching.minutiae_button.isEnabled())
+        self.assertTrue(matching.view_minutiae())
+        self.assertFalse(matching.minutiae_button.isEnabled())
+        self.assertTrue(self.wait(lambda: not matching.minutiae_running))
+        rgb = matching.minutiae_image
+        self.assertEqual((rgb.dtype, rgb.ndim, rgb.shape[2]), (np.uint8, 3, 3))
+        self.assertTrue(matching.minutiae_button.isEnabled())
+        dialog = MinutiaeDialog(rgb, outcome.algorithm, matching)
+        try:
+            self.assertTrue(dialog.save(str(self.folder/"minutiae.png")))
+            self.assertEqual(cv2.imread(str(self.folder/"minutiae.png")).shape, rgb.shape)
+        finally:
+            dialog.deleteLater()
+        # A drawing in flight is discarded when the inputs change.
+        self.assertTrue(matching.view_minutiae())
+        excluded = np.zeros(finger(0).shape, bool)
+        excluded[:, :40] = True
+        matching.set_reference_exclusion(excluded)
+        self.assertTrue(self.wait(lambda: QThreadPool.globalInstance().activeThreadCount() == 0))
+        self.assertIsNone(matching.minutiae_image)
+        self.assertFalse(matching.minutiae_running)
+        self.assertFalse(matching.minutiae_button.isEnabled())
+
     def test_ml_matching_without_a_model_warns_instead_of_failing(self):
         from src.app.pages.matching_page import CLASSICAL, ML
         matching = self.window.matching_page

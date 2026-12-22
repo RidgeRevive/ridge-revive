@@ -6,10 +6,35 @@ from numbers import Real
 import numpy as np
 
 from src.common.contracts import RestorationRequest, RestorationResult
-from src.integration.models import Availability, IntegrationResult, StageStatus
+from src.integration.models import Availability, ClassificationSource, IntegrationResult, StageStatus
 from src.quality.score import Comparison, QualityReport
 from src.quality.metrics import CLARITY_RADIUS, footprint_mask
-from src.app.text import TEXT
+from src.app.text import DAMAGE_LABELS, SEVERITY_LABELS, TEXT
+
+
+def label_summary(result: IntegrationResult) -> str:
+    """Labels used for this result and where they came from: AI, user change or manual."""
+    request = result.restoration.request
+    names = dict(damage=DAMAGE_LABELS[request.damage_type.value], severity=SEVERITY_LABELS[request.severity.value])
+    prediction = getattr(result, "prediction", None)
+    if result.classification_source == ClassificationSource.AUTOMATIC and prediction is not None:
+        return TEXT["labels_automatic"].format(confidence=f"{prediction.confidence:.0%}", **names)
+    if prediction is not None:
+        return TEXT["labels_overridden"].format(**names)
+    if result.classification_source == ClassificationSource.EXTERNAL:
+        return TEXT["labels_external"].format(**names)
+    return TEXT["quality_labels"].format(**names)
+
+
+def label_source_text(result: IntegrationResult) -> str:
+    prediction = getattr(result, "prediction", None)
+    if result.classification_source == ClassificationSource.AUTOMATIC and prediction is not None:
+        return TEXT["export_source_automatic"].format(confidence=f"{prediction.confidence:.0%}")
+    if prediction is not None:
+        return TEXT["export_source_overridden"]
+    if result.classification_source == ClassificationSource.EXTERNAL:
+        return TEXT["export_source_external"]
+    return TEXT["export_source_manual"]
 
 
 @dataclass(frozen=True)

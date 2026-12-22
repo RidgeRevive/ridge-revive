@@ -103,9 +103,32 @@ screen, subject to the 900 × 480 logical-pixel minimum.
   `MLMatcher.load()`, passes it to `compare_matching()` and shows the
   `accepts()` decision per side (Match, No Match, Insufficient Data). A missing
   or unreadable model shows a warning and never starts a match.
-- `state.py` checks the public restoration, quality, classification, feature
+  View Minutiae draws the shown comparison with
+  `src.matching.minutiae_view.render_minutiae()` in a QRunnable, from the same
+  probe, reference and matcher that produced the scores, and opens it in a
+  dialog with PNG export. The drawing is display only; an input change
+  discards it, including one still being drawn.
+- `state.py` checks the public restoration, quality, classification adapter, feature
   extraction and matching APIs and supplies sanitized warnings. Automatic classification
-  requires a configured PyTorch classifier and trained model checkpoint.
+  additionally requires PyTorch and `models/damage_classifier.pt`, checked at run time.
+- Automatic / manual mode: the console header offers Automatic Detection and Manual
+  Selection. Automatic Detection is the default when the classifier adapter, PyTorch
+  and the checkpoint are present; otherwise Manual Selection starts with a visible
+  reason. Opening an image runs `DamageClassifierService.classify` in a QRunnable
+  (the model loads once, on the CPU) and fills damage type, severity, confidence,
+  localization and the restoration method chosen by `select_strategy`. Changing the
+  labels or painting a different damage mask marks the result "Changed by user" and
+  the request is sent as MANUAL with the prediction recorded. A missing, invalid or
+  failing model never produces labels: Automatic Detection then has no request and
+  says to switch to Manual Selection. Every new image starts a new generation;
+  classification and restoration results for an older image are discarded.
+- The restoration page offers Original, Detected damage, Excluded regions, Restored,
+  Before / after, Quality heatmap and Difference views. Detected damage shows only a
+  real damage mask (or Person 5's damage heatmap of it); without localization it says
+  so. The quality heatmap is labelled as a quality measurement.
+- The matching page is gated by the pipeline's `matching_status`: unlocalized
+  scratch/missing damage or a fully excluded result shows the blocked reason, and
+  verified probe/reference coverage is shown with the scores.
 - `main_window.py`, `application.py`, `__main__.py`: shell, settings/about panels,
   responsive layout, lifecycle and explicit `python -m src.app` entry point.
   The material header groups the fingerprint identity, current page, shared Open
@@ -250,9 +273,9 @@ exterior focus outline and a description of its keyboard controls. Toolbar names
 are concise, with longer instructions in accessible descriptions. Analysis
 descriptions include both the real value or unavailable state and its reason.
 Phase 8 regressions are included in the Phase 9 verification below.
-Restoration, mask editing, quality, feature extraction, matching and PDF export
-are connected. Automatic classification (needs PyTorch and a trained checkpoint)
-and persistent preferences are future work.
+Restoration, mask editing, automatic damage classification (needs PyTorch and a
+trained checkpoint), quality, feature extraction, matching and PDF export are
+connected. Persistent preferences are future work.
 
 Phase 3 details, changed files and native screenshot locations are recorded in
 [`docs/design-phase-3.md`](../../docs/design-phase-3.md). Reproduce the four native

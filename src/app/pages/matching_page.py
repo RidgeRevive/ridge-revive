@@ -7,6 +7,10 @@ with MLMatcher.load and decided with MLMatcher.accepts). Any change to the
 restoration, the reference or the algorithm retires earlier results instead
 of showing them as current. Masking is unchanged: compare_matching applies the
 probe's matching mask and the reference's own verified area for both matchers.
+
+View Minutiae draws the finished comparison with src.matching.minutiae_view
+.render_minutiae, off the GUI thread, from exactly the inputs and matcher that
+produced the shown scores. The drawing is display only and never fed back.
 """
 from dataclasses import dataclass
 from math import degrees
@@ -16,7 +20,8 @@ import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QStandardPaths, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout, QPushButton, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from src.app.text import TEXT
@@ -166,6 +171,9 @@ class MatchOutcome:
     comparison: object
     algorithm: str = CLASSICAL
     model: object = None  # The MLMatcher that produced the scores, if any.
+    # The exact inputs of this comparison, so a drawing can never mix generations.
+    probe: object = None
+    reference: object = None
 
 
 class _MatchSignals(QObject):
@@ -187,13 +195,102 @@ class _MatchTask(QRunnable):
     def run(self) -> None:
         try:
             from src.matching import compare_matching
+            reference = reference_result(self.image, self.exclusion_mask)
             # matcher=None keeps the classical baseline.
-            comparison = compare_matching(self.restoration, reference_result(self.image, self.exclusion_mask),
-                                          matcher=self.model)
+            comparison = compare_matching(self.restoration, reference, matcher=self.model)
         except Exception as error:  # Dependency text can hold paths; show the type only.
             self.signals.failed.emit(self.generation, type(error).__name__)
         else:
-            self.signals.finished.emit(self.generation, MatchOutcome(comparison, self.algorithm, self.model))
+            self.signals.finished.emit(self.generation, MatchOutcome(
+                comparison, self.algorithm, self.model, self.restoration, reference))
+
+
+class _MinutiaeTask(QRunnable):
+    """Draw one finished comparison with Person 4's render_minutiae."""
+
+    def __init__(self, generation: int, outcome: MatchOutcome):
+        super().__init__()
+        self.generation = generation
+        self.outcome = outcome
+        self.signals = _MatchSignals()
+
+    def run(self) -> None:
+        try:
+            from src.matching.minutiae_view import render_minutiae
+            rgb = render_minutiae(self.outcome.probe, self.outcome.reference, self.outcome.model)
+            rgb = np.asarray(rgb)
+            if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3 or not rgb.size:
+                raise TypeError("render_minutiae must return an RGB uint8 image")
+        except Exception as error:  # Show the type only.
+            self.signals.failed.emit(self.generation, type(error).__name__)
+        else:
+            self.signals.finished.emit(self.generation, np.ascontiguousarray(rgb))
+
+
+def _rgb_image(rgb: np.ndarray) -> QImage:
+    rgb = np.ascontiguousarray(rgb, np.uint8)
+    height, width, _ = rgb.shape
+    return QImage(rgb.data, width, height, 3*width, QImage.Format.Format_RGB888).copy()
+
+
+class _FitImage(QWidget):
+    """An RGB image scaled to fit, without stretching."""
+
+    def __init__(self, rgb: np.ndarray, parent=None):
+        super().__init__(parent)
+        self.image = _rgb_image(rgb)
+        self.setMinimumSize(360, 340)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        area = QRectF(self.rect())
+        scale = min(area.width()/self.image.width(), area.height()/self.image.height())
+        width, height = self.image.width()*scale, self.image.height()*scale
+        target = QRectF(area.center().x()-width/2, area.center().y()-height/2, width, height)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawImage(target, self.image)
+
+
+class MinutiaeDialog(QDialog):
+    """Read-only minutiae drawing for the current comparison, with PNG export."""
+
+    def __init__(self, rgb: np.ndarray, algorithm: str, parent=None):
+        super().__init__(parent)
+        self.rgb = rgb
+        name = TEXT["matching_algorithm_ml" if algorithm == ML else "matching_algorithm_classical"]
+        self.setWindowTitle(TEXT["matching_minutiae_title"].format(algorithm=name))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(SPACE.lg, SPACE.lg, SPACE.lg, SPACE.lg)
+        layout.setSpacing(SPACE.sm)
+        self.view = _FitImage(rgb)
+        layout.addWidget(self.view, 1)
+        note = label(TEXT["matching_minutiae_note"], size=TYPE.caption, role="secondary")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.save_status = label("", size=TYPE.caption, role="secondary")
+        self.save_status.hide()
+        layout.addWidget(self.save_status)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.save_button = buttons.addButton(TEXT["matching_minutiae_save"],
+                                             QDialogButtonBox.ButtonRole.ActionRole)
+        self.save_button.clicked.connect(self.choose_save_path)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(760, 780)
+
+    def choose_save_path(self) -> None:
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        path, _ = QFileDialog.getSaveFileName(self, TEXT["matching_minutiae_save"].rstrip("…"),
+                                              str(Path(folder)/"minutiae.png"), "PNG image (*.png)")
+        if path:
+            self.save(path)
+
+    def save(self, path: str) -> bool:
+        ok = _rgb_image(self.rgb).save(path, "PNG")
+        self.save_status.setText(TEXT["matching_minutiae_saved" if ok else "matching_minutiae_save_failed"])
+        self.save_status.show()
+        return ok
 
 
 # Metric key, label key, format.
@@ -223,6 +320,11 @@ class MatchingPage(QWidget):
         # Retired tasks stay referenced until they report, so their signals live on.
         self._inflight: dict[int, _MatchTask] = {}
         self._side = "after"
+        self._minutiae_task: _MinutiaeTask | None = None
+        self._minutiae_inflight: dict[int, _MinutiaeTask] = {}
+        self.minutiae_dialog: MinutiaeDialog | None = None
+        self.show_dialogs = True  # Tests turn this off; the drawing is kept either way.
+        self.minutiae_image: np.ndarray | None = None
         self.model_path = MODEL_PATH
         self._model_warning = ""
 
@@ -294,6 +396,11 @@ class MatchingPage(QWidget):
         self.side_buttons["after"].setChecked(True)
         self.side_buttons["before"].clicked.connect(lambda: self._show_side("before"))
         self.side_buttons["after"].clicked.connect(lambda: self._show_side("after"))
+        self.minutiae_button = action(TEXT["matching_view_minutiae"], enabled=False)
+        self.minutiae_button.setToolTip(TEXT["matching_minutiae_tip"])
+        self.minutiae_button.clicked.connect(self.view_minutiae)
+        heading.addSpacing(SPACE.sm)
+        heading.addWidget(self.minutiae_button)
         results.addLayout(heading)
         grid = QGridLayout()
         grid.setHorizontalSpacing(SPACE.xl)
@@ -316,6 +423,9 @@ class MatchingPage(QWidget):
         results.addLayout(grid)
         self.pair_view = PairView()
         results.addWidget(self.pair_view, 1)
+        self.coverage = label("", size=TYPE.caption, role="secondary")
+        self.coverage.setWordWrap(True)
+        results.addWidget(self.coverage)
         self.status = label("", size=TYPE.caption, bold=True)
         self.status.setWordWrap(True)
         results.addWidget(self.status)
@@ -345,11 +455,17 @@ class MatchingPage(QWidget):
     def reference_exclusion(self) -> np.ndarray | None:
         return self._reference_exclusion
 
+    @property
+    def minutiae_running(self) -> bool:
+        return self._minutiae_task is not None
+
     def _invalidate(self) -> None:
-        """Any input change retires running and finished matches."""
+        """Any input change retires running and finished matches and their drawings."""
         self._generation += 1
         self._task = None
         self._outcome = None
+        self._minutiae_task = None
+        self.minutiae_image = None
 
     def set_result(self, result, features=None) -> None:
         if result is self._result and features is self._features:
@@ -419,8 +535,19 @@ class MatchingPage(QWidget):
             return TEXT["matching_model_missing"]
         return TEXT["matching_model_failed"].format(message=error)
 
+    @property
+    def blocked_reason(self) -> str | None:
+        """Why the integration pipeline says this result cannot be matched, if it says so."""
+        if self._result is None:
+            return None
+        from src.integration import Availability
+        status = self._result.matching_status
+        if status.state == Availability.AVAILABLE:
+            return None
+        return status.message or TEXT["matching_need_result"]
+
     def _can_run(self) -> bool:
-        return (self._result is not None
+        return (self._result is not None and self.blocked_reason is None
                 and self._reference_image is not None and self._reference_exclusion is not None
                 and not self._reference_exclusion.all() and not self.running)
 
@@ -465,6 +592,41 @@ class MatchingPage(QWidget):
         self.status.setText(TEXT["matching_failed"].format(message=message))
         self.match_finished.emit()
 
+    def view_minutiae(self) -> bool:
+        """Draw the shown comparison off the GUI thread; opens a dialog when done."""
+        outcome = self._outcome
+        if outcome is None or self.running or self.minutiae_running or outcome.probe is None:
+            return False
+        task = _MinutiaeTask(self._generation, outcome)
+        task.signals.finished.connect(self._minutiae_finished)
+        task.signals.failed.connect(self._minutiae_failed)
+        self._minutiae_task = task
+        self._minutiae_inflight[task.generation] = task
+        self._refresh()
+        QThreadPool.globalInstance().start(task)
+        return True
+
+    def _minutiae_current(self, generation: int) -> bool:
+        task = self._minutiae_inflight.pop(generation, None)
+        return task is not None and task is self._minutiae_task and generation == self._generation
+
+    def _minutiae_finished(self, generation: int, rgb: np.ndarray) -> None:
+        if not self._minutiae_current(generation):
+            return  # The comparison changed while drawing.
+        self._minutiae_task = None
+        self.minutiae_image = rgb
+        self._refresh()
+        if self.show_dialogs:
+            self.minutiae_dialog = MinutiaeDialog(rgb, self._outcome.algorithm, self)
+            self.minutiae_dialog.open()
+
+    def _minutiae_failed(self, generation: int, message: str) -> None:
+        if not self._minutiae_current(generation):
+            return
+        self._minutiae_task = None
+        self._refresh()
+        self.status.setText(TEXT["matching_minutiae_failed"].format(message=message))
+
     def _show_side(self, side: str) -> None:
         self._side = side
         self._refresh_view()
@@ -489,11 +651,17 @@ class MatchingPage(QWidget):
         self.note.setText(TEXT["matching_help_ml" if self.algorithm == ML else "matching_help"])
         self.run_button.setEnabled(self._can_run())
         self.run_button.setText(TEXT["matching_running" if self.running else "matching_run"])
+        self.minutiae_button.setEnabled(self._outcome is not None and not self.running
+                                        and not self.minutiae_running)
+        self.minutiae_button.setText(TEXT["matching_minutiae_rendering" if self.minutiae_running
+                                          else "matching_view_minutiae"])
 
         if self.running:
             status = TEXT["matching_running"]
         elif self._result is None:
             status = TEXT["matching_need_result"]
+        elif self.blocked_reason is not None:
+            status = TEXT["matching_blocked"].format(message=self.blocked_reason)
         elif image is None or exclusion.all():
             status = TEXT["matching_need_reference"]
         elif self._model_warning and self.algorithm == ML:
@@ -503,6 +671,7 @@ class MatchingPage(QWidget):
         else:
             status = self._outcome.comparison.skip_reason or ""
         self.status.setText(status)
+        self._refresh_coverage()
         self._refresh_cells()
         self._refresh_view()
 
@@ -559,6 +728,19 @@ class MatchingPage(QWidget):
             for key, stage in (("before", comparison.before), ("after", comparison.after)):
                 if not stage.match.skipped and stage.match.alignment is None:
                     self.cells["rotation"][0 if key == "before" else 1].setText(TEXT["matching_no_alignment"])
+
+    def _refresh_coverage(self) -> None:
+        """Verified pixel fractions that matching actually uses, from real results only."""
+        if self._result is None:
+            self.coverage.setText("")
+            return
+        if self._outcome is not None:
+            comparison = self._outcome.comparison
+            self.coverage.setText(TEXT["matching_coverage_line"].format(
+                probe=f"{comparison.verified_fraction*100:.1f}%",
+                reference=f"{comparison.reference_verified_fraction*100:.1f}%"))
+            return
+        self.coverage.setText(TEXT["matching_coverage_line_pending"].format(probe=f"{self._result.coverage*100:.1f}%"))
 
     def _refresh_decisions(self) -> None:
         """ML decision from model.accepts() per side; the classical matcher makes none."""

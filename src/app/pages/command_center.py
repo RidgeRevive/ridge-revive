@@ -14,11 +14,17 @@ from src.app.widgets.animated_logo import FingerprintGeometry
 from src.app.widgets.inspector import QualityInspector
 from src.app.widgets.mask_editor import MaskEditorDialog
 from src.app.widgets.primitives import label
-from src.app.widgets.restoration_console import RestorationControls
+from src.app.widgets.restoration_console import MODE_AUTOMATIC, MODE_MANUAL, RestorationControls
 from src.app.widgets.viewport import ViewportPanel
-from src.app.analysis_readout import read_analysis
-from src.common.contracts import DamageType, RestorationRequest
-from src.integration.models import Availability, IntegrationError, IntegrationResult
+from src.app.analysis_readout import label_source_text, read_analysis
+from src.common.contracts import DamageType, RestorationRequest, Severity
+from src.integration.classification import (
+    REASON_INFERENCE_FAILED, REASON_MODEL_INVALID, REASON_READY, ClassificationOutcome,
+    DamageClassifierService, describe_restoration, localization_status, request_from_prediction,
+)
+from src.integration.models import (
+    Availability, ClassificationSource, IntegrationError, IntegrationResult, StageStatus,
+)
 
 
 def _frozen(mask: np.ndarray) -> np.ndarray:
@@ -39,14 +45,45 @@ class FeatureOutcome:
         self.message = message
 
 
+class _ClassificationSignals(QObject):
+    finished = Signal(int, object)
+
+
+class _ClassificationTask(QRunnable):
+    """Run AI damage detection off the GUI thread for one source generation."""
+
+    def __init__(self, generation: int, image: np.ndarray, service: DamageClassifierService):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.generation = generation
+        self.image = image
+        self.service = service
+        self.signals = _ClassificationSignals()
+
+    def run(self) -> None:
+        try:
+            outcome = self.service.classify(self.image)
+        except Exception as error:  # Never fabricate a prediction; report the failure type only.
+            outcome = ClassificationOutcome(StageStatus(
+                Availability.FAILED, f"Automatic damage detection failed ({type(error).__name__})."),
+                REASON_INFERENCE_FAILED, detail=type(error).__name__)
+        self.signals.finished.emit(self.generation, outcome)
+
+
 class _RestorationTask(QRunnable):
     """Run the shared integration pipeline off the GUI thread."""
 
-    def __init__(self, request: RestorationRequest, *, features: bool = False):
+    def __init__(self, request: RestorationRequest, *, features: bool = False,
+                 source: ClassificationSource = ClassificationSource.MANUAL,
+                 prediction=None, matching: bool = False, generation: int = 0):
         super().__init__()
         self.setAutoDelete(False)
         self.request = request
         self.features = features
+        self.source = source
+        self.prediction = prediction
+        self.matching = matching
+        self.generation = generation
         self.signals = _RestorationSignals()
 
     def _extract(self, result: IntegrationResult) -> FeatureOutcome | None:
@@ -63,13 +100,15 @@ class _RestorationTask(QRunnable):
         try:
             from src.integration import HeatmapOptions, IntegrationPipeline
             pipeline = IntegrationPipeline()
+            options = dict(classification_source=self.source, prediction=self.prediction,
+                           matching=self.matching)
             try:
-                result = pipeline.run(self.request, heatmaps=HeatmapOptions())
+                result = pipeline.run(self.request, heatmaps=HeatmapOptions(), **options)
             except IntegrationError as error:
                 if error.stage != "heatmap":
                     raise
                 # Heatmaps are optional; keep the restoration and quality result.
-                result = pipeline.run(self.request)
+                result = pipeline.run(self.request, **options)
         except IntegrationError as error:
             self.signals.failed.emit(self.request, error.status.message or str(error))
         except Exception as error:  # Dependency text can hold paths; show the type only.
@@ -84,7 +123,8 @@ class CommandCenter(QWidget):
 
     def __init__(self, clock: MotionClock | None = None,
                  geometry: FingerprintGeometry | None = None,
-                 modules: ModuleAvailability | None = None):
+                 modules: ModuleAvailability | None = None,
+                 classifier: DamageClassifierService | None = None):
         super().__init__()
         self._focus_mode = False
         self._integration_result = None
@@ -132,11 +172,26 @@ class CommandCenter(QWidget):
                                       and modules.restoration == Availability.AVAILABLE)
         self.features_connected = (modules is not None
                                    and modules.features == Availability.AVAILABLE)
+        # The pipeline reports matching readiness only when a matcher is really wired up.
+        self.matching_connected = (self.features_connected and modules is not None
+                                   and modules.matching == Availability.AVAILABLE)
         self._features = None
+        # Automatic classification: one service per window, so the model loads once.
+        if classifier is None and modules is not None and modules.classification == Availability.AVAILABLE:
+            classifier = DamageClassifierService()
+        self.classifier = classifier
+        self._generation = 0
+        self._classification: ClassificationOutcome | None = None
+        self._classification_tasks: dict[int, _ClassificationTask] = {}
+        self._applying_prediction = False
+        self._prepared: tuple | None = None  # (request, source, prediction)
+        self._busy_flags: set[str] = set()
         if self.restoration_connected:
             self.controls.bind_actions(mask_editor=self.edit_mask, restoration=self._start_restoration)
         self.controls.damage.currentIndexChanged.connect(self._prepare_request)
         self.controls.severity.currentIndexChanged.connect(self._prepare_request)
+        self.controls.mode_changed.connect(self._mode_changed)
+        self._initial_mode()
         activity = QHBoxLayout()
         activity.setSpacing(SPACE.md)
         activity.addWidget(label(TEXT["activity"], size=TYPE.caption, bold=True, role="secondary"))
@@ -146,7 +201,7 @@ class CommandCenter(QWidget):
         column.addLayout(activity)
         self.viewport_panel.activity.connect(self.activity_message.setText)
         self.viewport_panel.loading_changed.connect(self.inspector.set_busy)
-        self.viewport_panel.loading_changed.connect(self.controls.set_busy)
+        self.viewport_panel.loading_changed.connect(lambda busy: self._set_busy("loading", busy))
         self.viewport_panel.viewport.view_changed.connect(self._sync_console_source)
         self.viewport_panel.viewport.detail_selected.connect(self.inspector.set_detail_region)
         self.inspector.detail_center_button.clicked.connect(self._select_detail_center)
@@ -189,6 +244,11 @@ class CommandCenter(QWidget):
     def _sync_console_source(self) -> None:
         viewport = self.viewport_panel.viewport
         if self.controls.source_image is not viewport.original_image:
+            # A new image: nothing from the previous one may carry over. A known
+            # missing or broken model stays reported, without any prediction.
+            self._generation += 1
+            self._classification = self._unavailable_classifier()
+            self._prepared = None
             self.controls.set_source(viewport.original_image, exclusion_mask=viewport.exclusion_mask)
             self._integration_result = None
             self._damage_mask = None
@@ -196,42 +256,296 @@ class CommandCenter(QWidget):
             self.inspector.set_source_image(viewport.original_image)
             self.inspector.set_detail_region(viewport.detail_region)
             self._prepare_request()
+            if self.controls.mode == MODE_AUTOMATIC:
+                self.start_classification()
         elif self._integration_result is not None and viewport.restoration_result is not self._integration_result.restoration:
             self._integration_result = None
             self.inspector.reset_analysis()
             self._analysis_cleared()
 
+    # Automatic classification ---------------------------------------------------
+    @property
+    def classification(self) -> ClassificationOutcome | None:
+        return self._classification
+
+    @property
+    def prediction(self):
+        """The current image's real AI prediction, or None."""
+        outcome = self._classification
+        return outcome.prediction if outcome is not None and outcome.available else None
+
+    @property
+    def classification_running(self) -> bool:
+        """True while the current image is being classified."""
+        return self._generation in self._classification_tasks
+
+    @property
+    def prediction_overridden(self) -> bool:
+        """True when the user changed the AI labels or painted their own damage mask."""
+        prediction = self.prediction
+        if prediction is None or self.controls.mode != MODE_AUTOMATIC:
+            return False
+        return (self.controls.damage.currentData() != prediction.damage_type
+                or self.controls.severity.currentData() != prediction.severity
+                or self._damage_mask is not None)
+
+    def _unavailable_classifier(self) -> ClassificationOutcome | None:
+        """The cheap preflight outcome when the classifier cannot run, else None."""
+        if self.classifier is None:
+            return None
+        check = self.classifier.preflight()
+        return None if check.reason == REASON_READY else check
+
+    def _initial_mode(self) -> None:
+        service = self.classifier
+        self.controls.set_automatic_enabled(service is not None)
+        if service is None:
+            self._refresh_detection()
+            return
+        check = service.preflight()
+        ready = check.reason == REASON_READY
+        self.controls.model_status.setText(TEXT["model_ready" if ready else "model_missing_short"])
+        self.controls.model_status.setToolTip(check.status.message or TEXT["model_ready"])
+        if ready:
+            self.controls.set_mode(MODE_AUTOMATIC, notify=False)
+        else:
+            # Keep Manual Selection usable and say why automatic detection is off.
+            self._classification = check
+        self._refresh_detection()
+
+    def _mode_changed(self, mode: str) -> None:
+        if mode == MODE_AUTOMATIC:
+            if self.prediction is not None:
+                # Returning to Automatic Detection restores the AI result.
+                self._damage_mask = None
+                self._apply_prediction()
+                return
+            if self.viewport_panel.viewport.image_loaded and self.start_classification():
+                return
+        self._prepare_request()
+
+    def start_classification(self) -> bool:
+        """Classify the current image in a worker; the result is tied to this image only."""
+        viewport = self.viewport_panel.viewport
+        service = self.classifier
+        if service is None or not viewport.image_loaded or self.classification_running:
+            return False
+        check = service.preflight()
+        if check.reason != REASON_READY:
+            self._classification = check
+            self._report_classification_unavailable(check)
+            self._prepare_request()
+            return False
+        task = _ClassificationTask(self._generation, viewport.original_image, service)
+        task.signals.finished.connect(self._classification_finished)
+        self._classification_tasks[task.generation] = task
+        self._classification = None
+        self._set_busy("classifying", True)
+        self.activity_message.setText(TEXT["classification_running_activity"])
+        self._refresh_detection()
+        QThreadPool.globalInstance().start(task)
+        return True
+
+    def _classification_finished(self, generation: int, outcome: ClassificationOutcome) -> None:
+        self._classification_tasks.pop(generation, None)
+        if not self._classification_tasks:
+            self._set_busy("classifying", False)
+        if generation != self._generation:
+            # Belongs to a previous image; never carry it over. Make sure the
+            # current image gets its own classification.
+            if (self.controls.mode == MODE_AUTOMATIC and self._classification is None
+                    and not self.classification_running):
+                self.start_classification()
+            return
+        self._classification = outcome
+        if not outcome.available:
+            if outcome.reason == REASON_MODEL_INVALID:
+                self.controls.model_status.setText(TEXT["model_failed_short"])
+                self.controls.model_status.setToolTip(outcome.status.message or "")
+            self._report_classification_unavailable(outcome)
+            self._prepare_request()
+            return
+        prediction = outcome.prediction
+        self.activity_message.setText(TEXT["classification_done_activity"].format(
+            damage=DAMAGE_LABELS[prediction.damage_type.value],
+            severity=SEVERITY_LABELS[prediction.severity.value],
+            confidence=f"{prediction.confidence:.0%}"))
+        if self.controls.mode == MODE_AUTOMATIC:
+            self._apply_prediction()
+        else:
+            self._refresh_detection()
+
+    def _report_classification_unavailable(self, outcome: ClassificationOutcome) -> None:
+        if self.controls.mode == MODE_AUTOMATIC:
+            self.activity_message.setText(TEXT["classification_unavailable_activity"].format(
+                message=outcome.status.message or ""))
+        self._refresh_detection()
+
+    def _apply_prediction(self) -> None:
+        """Show the AI labels in the controls, then prepare the automatic request."""
+        prediction = self.prediction
+        if prediction is None:
+            return
+        self._applying_prediction = True
+        try:
+            self.controls.damage.setCurrentIndex(self.controls.damage.findData(prediction.damage_type))
+            self.controls.severity.setCurrentIndex(self.controls.severity.findData(prediction.severity))
+        finally:
+            self._applying_prediction = False
+        self._prepare_request()
+
+    def _set_busy(self, flag: str, busy: bool) -> None:
+        if busy:
+            self._busy_flags.add(flag)
+        else:
+            self._busy_flags.discard(flag)
+        self.controls.set_busy(bool(self._busy_flags))
+
+    # Request preparation --------------------------------------------------------
+    @property
+    def prepared_source(self) -> ClassificationSource | None:
+        return None if self._prepared is None else self._prepared[1]
+
     def _prepare_request(self) -> None:
-        """Build the request for the current source, mask and manual labels."""
+        """Build the request for the current source, mask and AI or manual labels."""
+        if self._applying_prediction:
+            return
+        self._prepared = None
         viewport = self.viewport_panel.viewport
         damage, severity = self.controls.damage.currentData(), self.controls.severity.currentData()
         if (not self.restoration_connected or not viewport.image_loaded
                 or damage is None or severity is None):
+            self._refresh_detection()
+            return
+        automatic = self.controls.mode == MODE_AUTOMATIC
+        prediction = self.prediction if automatic else None
+        if automatic and prediction is None:
+            # No real prediction: never fall back to placeholder labels.
+            self.controls.set_prepared_request(None)
+            self._refresh_detection()
             return
         from src.integration import create_request
         try:
-            request = create_request(viewport.original_image, damage, severity,
-                                     exclusion_mask=viewport.exclusion_mask,
-                                     damage_mask=self._damage_mask)
+            if prediction is not None and not self.prediction_overridden:
+                request = request_from_prediction(viewport.original_image, prediction,
+                                                  verification_exclusion=viewport.exclusion_mask)
+                source = ClassificationSource.AUTOMATIC
+            else:
+                request = create_request(viewport.original_image, damage, severity,
+                                         exclusion_mask=viewport.exclusion_mask,
+                                         damage_mask=self._damage_mask)
+                source = ClassificationSource.MANUAL
             self.controls.set_prepared_request(request)
         except (TypeError, ValueError):
             self.controls.set_prepared_request(None)
+            self._refresh_detection()
             return
-        if damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING) and self._damage_mask is None:
+        self._prepared = (request, source, prediction)
+        if damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING) and request.damage_mask is None:
             self.controls.note.setText(TEXT["mask_damage_needed"])
+        self._refresh_detection()
+
+    @staticmethod
+    def _method_text(damage: DamageType, severity: Severity) -> str:
+        """Ask the restoration module which policy it would run for these labels."""
+        probe = RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
+        try:
+            plan = describe_restoration(probe)
+        except Exception:
+            return "—"
+        if not plan.edits_pixels:
+            return TEXT["method_none_clean" if damage == DamageType.CLEAN else "method_none_exclude"]
+        method = TEXT.get("method_" + plan.method, plan.method.replace("_", " ").capitalize())
+        return TEXT["method_with_severity"].format(method=method, severity=SEVERITY_LABELS[severity.value])
+
+    @staticmethod
+    def _localization_text(damage: DamageType, damage_mask) -> str:
+        status = localization_status(damage, damage_mask)
+        if status.state == Availability.AVAILABLE:
+            return TEXT["localization_available"].format(pixels=f"{int(np.count_nonzero(damage_mask)):,}")
+        if status.state == Availability.NOT_REQUESTED:
+            return TEXT["localization_not_needed"]
+        return TEXT["localization_blocks" if damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
+                    else "localization_unavailable"]
+
+    def _refresh_detection(self) -> None:
+        """Show the AI or manual labels actually used; never invent a prediction."""
+        controls = self.controls
+        damage, severity = controls.damage.currentData(), controls.severity.currentData()
+        loaded = self.viewport_panel.viewport.image_loaded
+        values = {}
+        if damage is not None and severity is not None:
+            values["method"] = self._method_text(damage, severity)
+        if damage is None or severity is None:
+            controls.set_detection({}, "")
+            return
+        if controls.mode == MODE_MANUAL:
+            values.update(damage=DAMAGE_LABELS[damage.value], severity=SEVERITY_LABELS[severity.value],
+                          confidence=TEXT["detection_manual_value"],
+                          localization=self._localization_text(damage, self._damage_mask))
+            # The checked mode button already says Manual Selection; only a
+            # missing or broken AI model needs a visible explanation here.
+            outcome = self._classification
+            warning = (outcome.status.message if outcome is not None and not outcome.available
+                       and outcome.status.message else "")
+            controls.set_detection(values, warning, warning=bool(warning))
+            return
+        prediction = self.prediction
+        if self.classification_running:
+            controls.set_detection({}, TEXT["detection_running"])
+        elif prediction is None:
+            outcome = self._classification
+            if outcome is not None and outcome.status.message and not outcome.available:
+                controls.set_detection({}, f"{outcome.status.message} {TEXT['detection_switch_manual']}",
+                                       warning=True)
+            else:
+                controls.set_detection({}, TEXT["detection_waiting" if not loaded else "detection_running"])
+        elif self.prediction_overridden:
+            values.update(damage=DAMAGE_LABELS[damage.value], severity=SEVERITY_LABELS[severity.value],
+                          confidence=f"{prediction.confidence:.0%} (AI)",
+                          localization=self._localization_text(damage, self._damage_mask))
+            controls.set_detection(values, TEXT["detection_overridden"].format(
+                damage=DAMAGE_LABELS[prediction.damage_type.value],
+                severity=SEVERITY_LABELS[prediction.severity.value]), changed=True)
+        else:
+            values.update(damage=DAMAGE_LABELS[prediction.damage_type.value],
+                          severity=SEVERITY_LABELS[prediction.severity.value],
+                          confidence=f"{prediction.confidence:.0%}",
+                          localization=self._localization_text(prediction.damage_type, prediction.damage_mask))
+            controls.set_detection(values, TEXT["detection_ai"])
 
     def edit_mask(self) -> None:
         viewport = self.viewport_panel.viewport
         if not viewport.image_loaded or self._task is not None:
             return
         damage = self.controls.damage.currentData()
-        dialog = MaskEditorDialog(viewport.original_image, viewport.exclusion_mask, self._damage_mask,
+        prediction = self.prediction if self.controls.mode == MODE_AUTOMATIC else None
+        shown = self._damage_mask
+        if shown is None and prediction is not None and not self.prediction_overridden:
+            shown = prediction.damage_mask
+        dialog = MaskEditorDialog(viewport.original_image, viewport.exclusion_mask, shown,
                                   damage_needed=damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING),
                                   parent=self.window())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        damage_mask = dialog.damage_mask
-        viewport.exclusion_mask = _frozen(dialog.exclusion_mask)
+        self.apply_masks(dialog.exclusion_mask, dialog.damage_mask)
+
+    def apply_masks(self, exclusion_mask: np.ndarray, damage_mask: np.ndarray | None) -> None:
+        """Store the user's verification (and optional damage) mask for the current image.
+
+        In Automatic Detection an unchanged AI damage mask stays an AI result;
+        a different one is a user change and is reported as such.
+        """
+        viewport = self.viewport_panel.viewport
+        for mask in (exclusion_mask, damage_mask):
+            if mask is not None and (not isinstance(mask, np.ndarray) or mask.dtype != np.bool_
+                                     or mask.shape != viewport.original_image.shape):
+                raise ValueError("Masks must be boolean arrays aligned with the current image")
+        prediction = self.prediction if self.controls.mode == MODE_AUTOMATIC else None
+        if prediction is not None and damage_mask is not None and prediction.damage_mask is not None \
+                and np.array_equal(damage_mask, prediction.damage_mask):
+            damage_mask = None
+        viewport.exclusion_mask = _frozen(exclusion_mask)
         self._damage_mask = None if damage_mask is None else _frozen(damage_mask)
         self.controls.set_source(viewport.original_image, exclusion_mask=viewport.exclusion_mask)
         self._prepare_request()
@@ -240,18 +554,27 @@ class CommandCenter(QWidget):
     def _start_restoration(self, request: RestorationRequest) -> None:
         if self._task is not None or request is None:
             return
-        task = _RestorationTask(request, features=self.features_connected)
+        prepared = self._prepared
+        if prepared is None or prepared[0] is not request:
+            return  # Only the request prepared for the current image and labels may run.
+        _, source, prediction = prepared
+        task = _RestorationTask(request, features=self.features_connected, source=source,
+                                prediction=prediction, matching=self.matching_connected,
+                                generation=self._generation)
         task.signals.finished.connect(self._restoration_finished)
         task.signals.failed.connect(self._restoration_failed)
         self._task = task
-        self.controls.set_busy(True)
+        self._set_busy("restoring", True)
         self.activity_message.setText(TEXT["restoration_running"])
         QThreadPool.globalInstance().start(task)
 
     def _finish_task(self, request: RestorationRequest) -> bool:
-        self._task = None
-        self.controls.set_busy(False)
+        task, self._task = self._task, None
+        self._set_busy("restoring", False)
         current = self.viewport_panel.viewport.original_image
+        if task is not None and task.generation != self._generation:
+            self.activity_message.setText(TEXT["restoration_stale"])
+            return False
         if current is None or request.image.shape != current.shape or not np.array_equal(request.image, current):
             self.activity_message.setText(TEXT["restoration_stale"])
             return False
@@ -301,6 +624,7 @@ class CommandCenter(QWidget):
         details = [
             (TEXT["export_damage"], DAMAGE_LABELS[request.damage_type.value]),
             (TEXT["export_severity"], SEVERITY_LABELS[request.severity.value]),
+            (TEXT["export_label_source"], label_source_text(result)),
             (TEXT["export_dimensions"], f"{width} × {height} px"),
             (TEXT["export_verified"], f"{verified:,} / {width*height:,} px"),
         ]

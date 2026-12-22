@@ -2,6 +2,9 @@
 
 Every figure is direct arithmetic on the RestorationResult (original pixels,
 restored pixels and the two exclusion masks); nothing is estimated here.
+Separate views show the original, the localized damage (only when a damage
+mask exists), the excluded regions, the restored image and the quality
+heatmaps. A quality heatmap is never presented as AI damage detection.
 """
 from dataclasses import dataclass
 
@@ -13,8 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from src.app.analysis_readout import label_summary
 from src.app.pages.quality_page import HeatmapView
-from src.app.text import DAMAGE_LABELS, SEVERITY_LABELS, TEXT
+from src.app.text import TEXT
 from src.app.theme import COLORS, LAYOUT, SPACE, TYPE
 from src.app.widgets.primitives import Card, action, label
 from src.common.contracts import RestorationResult
@@ -22,6 +26,10 @@ from src.common.contracts import RestorationResult
 # Overlay inks for the exclusions view (RGB).
 REQUEST_EXCLUDED = (96, 116, 160)
 ADDED_EXCLUDED = (214, 48, 49)
+DAMAGE_INK = (214, 48, 49)
+
+# View order of the tab row; the index is the stack index.
+VIEWS = ("original", "damage", "exclusions", "restored", "compare", "quality", "difference")
 
 
 @dataclass(frozen=True)
@@ -76,6 +84,13 @@ def exclusions_overlay(restoration: RestorationResult) -> np.ndarray:
     added = restoration.exclusion_mask & ~requested
     for mask, ink in ((requested, REQUEST_EXCLUDED), (added, ADDED_EXCLUDED)):
         rgb[mask] = rgb[mask]*.45 + np.array(ink, np.float32)*.55
+    return np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+def damage_overlay(image: np.ndarray, damage_mask: np.ndarray) -> np.ndarray:
+    """The original image tinted exactly where the damage mask is True."""
+    rgb = _rgb(image).astype(np.float32)
+    rgb[damage_mask] = rgb[damage_mask]*.4 + np.array(DAMAGE_INK, np.float32)*.6
     return np.clip(rgb, 0, 255).astype(np.uint8)
 
 
@@ -189,8 +204,7 @@ class RestorationPage(QWidget):
         tabs_row.setSpacing(SPACE.xs)
         self.tab_group = QButtonGroup(self)
         self.tabs = {}
-        for index, key in enumerate(("restoration_tab_compare", "restoration_tab_difference",
-                                     "restoration_tab_exclusions")):
+        for index, key in enumerate("restoration_tab_" + view for view in VIEWS):
             tab = QPushButton(TEXT[key])
             tab.setCheckable(True)
             tab.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -206,26 +220,36 @@ class RestorationPage(QWidget):
         self.stack = QStackedWidget()
         card.addWidget(self.stack, 1)
 
-        compare = QWidget()
-        views = QHBoxLayout(compare)
-        views.setContentsMargins(0, 0, 0, 0)
-        views.setSpacing(SPACE.lg)
+        def pair(left: HeatmapView, right: HeatmapView) -> QWidget:
+            widget = QWidget()
+            row = QHBoxLayout(widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(SPACE.lg)
+            row.addWidget(left, 1)
+            row.addWidget(right, 1)
+            return widget
+
+        self.original_view = HeatmapView(TEXT["restoration_original_caption"])
+        self.damage_view = HeatmapView(TEXT["restoration_damage_caption"])
+        self.exclusions_view = HeatmapView(TEXT["restoration_exclusions_caption"])
+        self.restored_view = HeatmapView(TEXT["restoration_restored_caption"])
         self.before_view = HeatmapView(TEXT["heatmap_before"])
         self.after_view = HeatmapView(TEXT["heatmap_after"])
-        views.addWidget(self.before_view, 1)
-        views.addWidget(self.after_view, 1)
-        self.stack.addWidget(compare)
-
+        self.quality_before_view = HeatmapView(TEXT["heatmap_before"])
+        self.quality_after_view = HeatmapView(TEXT["heatmap_after"])
         self.difference_view = HeatmapView(TEXT["restoration_difference_caption"])
-        self.stack.addWidget(self.difference_view)
-        self.exclusions_view = HeatmapView(TEXT["restoration_exclusions_caption"])
-        self.stack.addWidget(self.exclusions_view)
+        for widget in (self.original_view, self.damage_view, self.exclusions_view, self.restored_view,
+                       pair(self.before_view, self.after_view),
+                       pair(self.quality_before_view, self.quality_after_view), self.difference_view):
+            self.stack.addWidget(widget)
+        self._legends = dict.fromkeys(VIEWS, "")
 
         self.legend = label("", size=TYPE.caption, role="secondary")
         self.legend.setWordWrap(True)
         card.addWidget(self.legend)
         self.tab_group.idClicked.connect(self._show_tab)
         self.tabs["restoration_tab_compare"].setChecked(True)
+        self.stack.setCurrentIndex(VIEWS.index("compare"))
         content.addWidget(self.view_card, 1)
         column.addWidget(self.content, 1)
         self.set_result(None)
@@ -234,26 +258,34 @@ class RestorationPage(QWidget):
     def result(self):
         return self._result
 
+    @property
+    def current_view(self) -> str:
+        return VIEWS[self.stack.currentIndex()]
+
+    def show_view(self, view: str) -> None:
+        self.tabs["restoration_tab_" + view].setChecked(True)
+        self._show_tab(VIEWS.index(view))
+
     def _show_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        self.legend.setText(TEXT[("restoration_legend_compare", "restoration_legend_difference",
-                                  "restoration_legend_exclusions")[index]].format(
-            peak=self.summary.max_change if self.summary else 0))
+        self.legend.setText(self._legends.get(VIEWS[index], ""))
 
     def set_result(self, result, features=None) -> None:
         self._result = result
         self.empty_card.setVisible(result is None)
         self.content.setVisible(result is not None)
+        views = (self.original_view, self.damage_view, self.exclusions_view, self.restored_view,
+                 self.before_view, self.after_view, self.quality_before_view, self.quality_after_view,
+                 self.difference_view)
         if result is None:
             self.summary = None
-            for view in (self.before_view, self.after_view, self.difference_view, self.exclusions_view):
+            for view in views:
                 view.set_overlay(None)
             return
         restoration = result.restoration
         request = restoration.request
         summary = self.summary = summarize(restoration)
-        self.labels_note.setText(TEXT["quality_labels"].format(
-            damage=DAMAGE_LABELS[request.damage_type.value], severity=SEVERITY_LABELS[request.severity.value]))
+        self.labels_note.setText(label_summary(result))
         self.method.setText(TEXT["restoration_method_" + request.damage_type.value])
 
         def share(count: int) -> str:
@@ -270,9 +302,49 @@ class RestorationPage(QWidget):
         self.unchanged_note.setText("" if summary.changed else TEXT["restoration_unchanged"])
         self.unchanged_note.setVisible(not summary.changed)
 
+        self.original_view.set_overlay(_rgb(request.image))
+        self.restored_view.set_overlay(_rgb(restoration.restored))
         self.before_view.set_overlay(_rgb(request.image))
         self.after_view.set_overlay(_rgb(restoration.restored))
         self.difference_view.set_overlay(difference_overlay(restoration),
                                          TEXT["restoration_peak"].format(peak=summary.max_change))
         self.exclusions_view.set_overlay(exclusions_overlay(restoration))
+        self._set_damage_view(result)
+        heatmaps = result.heatmaps
+        self.quality_before_view.set_overlay(None if heatmaps is None else heatmaps.before_overlay)
+        self.quality_after_view.set_overlay(None if heatmaps is None else heatmaps.after_overlay)
+        self._legends.update(
+            original=TEXT["restoration_legend_original"],
+            restored=TEXT["restoration_legend_restored"],
+            exclusions=TEXT["restoration_legend_exclusions"],
+            compare=TEXT["restoration_legend_compare"],
+            difference=TEXT["restoration_legend_difference"].format(peak=summary.max_change),
+            quality=TEXT["restoration_legend_quality"] if heatmaps is not None
+            else (result.heatmap_status.message or TEXT["restoration_quality_missing"]),
+        )
         self._show_tab(self.stack.currentIndex())
+
+    def _set_damage_view(self, result) -> None:
+        """Localized damage only: the request's damage mask, or Person 5's heatmap of it."""
+        from src.integration import ClassificationSource, render_damage_heatmap
+        from src.integration.classification import localization_status
+
+        request = result.restoration.request
+        automatic = result.classification_source == ClassificationSource.AUTOMATIC
+        self.damage_view.caption = TEXT["restoration_damage_caption" if automatic
+                                        else "restoration_damage_manual_caption"]
+        damage_mask = request.damage_mask
+        if damage_mask is None or not damage_mask.any():
+            status = getattr(result, "localization_status", None)
+            if status is None or not status.message:
+                status = localization_status(request.damage_type, damage_mask)
+            self.damage_view.set_overlay(None, TEXT["localization_unavailable"])
+            self._legends["damage"] = TEXT["restoration_legend_damage_missing"].format(message=status.message)
+            return
+        heatmap = render_damage_heatmap(request.image, damage_mask, request.exclusion_mask)
+        if heatmap.overlay is not None:
+            self.damage_view.set_overlay(heatmap.overlay)
+            self._legends["damage"] = TEXT["restoration_legend_damage_heatmap"]
+        else:
+            self.damage_view.set_overlay(damage_overlay(request.image, damage_mask))
+            self._legends["damage"] = TEXT["restoration_legend_damage"]

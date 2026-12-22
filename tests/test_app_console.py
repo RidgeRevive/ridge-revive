@@ -17,7 +17,7 @@ from src.app.pages.command_center import RestorationControls
 from src.app.state import ModuleAvailability
 from src.app.text import TEXT
 from src.common.contracts import DamageType, RestorationRequest, Severity
-from src.integration import Availability
+from src.integration import Availability, DamageClassifierService
 
 
 class ConsoleTests(unittest.TestCase):
@@ -26,16 +26,20 @@ class ConsoleTests(unittest.TestCase):
         cls.app = create_application([])
 
     def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+        # The adapter API is present but no checkpoint is: these tests cover
+        # manual labels, whatever models/ holds on the machine running them.
+        no_model = DamageClassifierService(self.folder/"no-model"/"damage_classifier.pt")
         self.window = MainWindow(ModuleAvailability(restoration=Availability.AVAILABLE,
-                                                    classification=Availability.AVAILABLE))
+                                                    classification=Availability.AVAILABLE),
+                                 classifier=no_model)
         self.window.clock.set_reduced(True)
         self.window.show()
         self.window.activateWindow()
         self.app.processEvents()
         self.controls = self.window.command_center.controls
         self.panel = self.window.command_center.viewport_panel
-        self.temp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.temp.name)
 
     def tearDown(self):
         QThreadPool.globalInstance().waitForDone(5000)

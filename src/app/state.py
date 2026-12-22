@@ -18,13 +18,13 @@ class ModuleAvailability:
 
 
 def inspect_modules() -> ModuleAvailability:
-    """Check current public APIs; never infer a classifier or matcher interface."""
+    """Check current public APIs; a trained model is checked separately at run time."""
     available = {}
     messages = []
     for name, module_name, attribute, method in (
         ("restoration", "src.restoration", "AdaptiveRestorer", "restore"),
         ("quality", "src.quality.score", "compare", None),
-        ("classification", "src.classification", "DamagePrediction", "to_request"),
+        ("classification", "src.classification.inference", "TorchDamageClassifier", "predict"),
         ("features", "src.features", "FingerprintFeatureExtractor", "extract"),
         ("matching", "src.matching", "ClassicalMatcher", "match"),
     ):
