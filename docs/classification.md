@@ -132,3 +132,69 @@ probes paired with their clean source and one different finger each.
 Genuine rejections include unmatched probes. False accepts use only scored
 impostor pairs. The two fewer rejections at 0.50 did not determine threshold
 selection. These measurements do not establish performance on new captures.
+
+## Training the U-Net localizer
+
+Install the training dependencies above. From the repository root, use the
+single-damage manifest produced by the preparation step and a fresh local path.
+
+```sh
+python -m src.classification.localizer_training data/prepared/manifest.csv models/damage_localizer_run1.pt --device cpu --epochs 12 --batch-size 32 --seed 42
+```
+
+The command creates a checkpoint and a sibling
+`models/damage_localizer_run1.metrics.json`. It refuses to overwrite either.
+Keep both local. Load the candidate with
+`TorchDamageLocalizer(Path("models/damage_localizer_run1.pt"), device="cpu")`
+and pass that object as the classifier's `localizer` argument.
+
+Use only the prepared single-damage format. Explicit clean examples have no
+mask files. Every damaged image requires a nonempty aligned damage mask.
+Scratch and partial missing require identical exclusion annotations. Extra
+untyped exclusions are rejected because their class cannot be inferred.
+Training uses the intact grayscale input and five independent binary targets.
+Any positive area survives target resizing to 128 by 128. This conversion
+applies only to training labels. Inference still maps probabilities to the
+original coordinates and combines unsafe regions before matching.
+
+The subject split is 70/15/15 (3360/800/640 for the prepared data, seed 42).
+Adam starts at 0.001 with binary cross-entropy plus soft Dice loss. Validation
+macro Dice at 0.5 selects the best epoch. A plateau reduces the learning rate
+and four epochs without improvement stop training. The selected weights are
+evaluated once on the test split at the existing deployment thresholds
+(0.35 general, 0.10 scratch and partial missing). The report pools pixels per
+class at 128 by 128. Undefined metrics are null. Compare runs with identical
+splits, resolution and thresholds.
+
+This is a reconstructed training recipe. The original handoff did not specify
+all optimizer, loss and resizing choices. Re-evaluate new weights before
+replacing the supplied model. Historical checkpoint scores apply only to
+that checkpoint.
+
+For an exact 12-epoch budget add `--no-early-stopping`. The checkpoint still
+uses the highest validation macro Dice. Use `--device mps` on supported Macs.
+The training report uses area-preserving binary targets. To compare with
+the original handoff's primary Dice, independently resize reference masks
+with INTER_NEAREST to 128 by 128 and use 0.35 for every channel. For the
+application comparison resize sigmoid outputs to the original dimensions
+with INTER_LINEAR and score against untouched annotations at deployment
+thresholds. Keep these protocols separate.
+
+### Optional class-specific localization cutoffs
+
+A local checkpoint may include a `localization_thresholds` dictionary keyed
+by channel name. Missing entries use the original scalar defaults. Scratch
+and partial missing cutoffs must never exceed the checkpoint's
+`unsafe_exclusion_threshold`. Each unsafe channel uses its own cutoff for
+both primary localization and secondary exclusion, regardless of the primary
+damage label. Known external exclusions must still be unioned before restoration.
+
+The run1 matching experiment used a single sequential validation sweep over
+low contrast, blur, noise, scratch and partial missing. Starting at 0.35 for
+ordinary channels and 0.10 for unsafe ones, try 0.15, 0.25, 0.45, 0.55, 0.65,
+0.75 and 0.85 for ordinary channels and 0.075 and 0.05 for unsafe channels.
+Keep the incumbent on ties. Prioritize genuine accepts, then fewer false
+rejects and false accepts, without increasing false accepts or reducing
+coverage below baseline. Use a fixed classifier, logistic matcher and seeded
+reference pairs. This selects a matching candidate on validation only.
+It does not establish improved segmentation Dice or generalization.
