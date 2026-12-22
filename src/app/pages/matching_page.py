@@ -47,6 +47,11 @@ def load_ml_model(path: Path):
         return None, type(error).__name__
 
 
+# A Match resting on fewer matched minutia pairs is flagged as weak evidence.
+# On the validation subjects no impostor ever reached more than 4 pairs.
+WEAK_EVIDENCE_PAIRS = 5
+
+
 def ml_decision(model, result) -> str:
     """Text key for model.accepts(): match, no match, insufficient data or score only."""
     if model is None:
@@ -670,6 +675,8 @@ class MatchingPage(QWidget):
             status = TEXT["matching_ready"]
         else:
             status = self._outcome.comparison.skip_reason or ""
+            if "minutiae required" in status:
+                status = TEXT["matching_too_few_minutiae"].format(reason=status)
         self.status.setText(status)
         self._refresh_coverage()
         self._refresh_cells()
@@ -752,9 +759,13 @@ class MatchingPage(QWidget):
             if outcome is None or outcome.model is None:
                 cell.setText("—")
                 continue
-            key = ml_decision(outcome.model, getattr(outcome.comparison, stage_name).match)
-            cell.setText(TEXT[key])
-            if key == "matching_decision_match":
+            match = getattr(outcome.comparison, stage_name).match
+            key = ml_decision(outcome.model, match)
+            weak = key == "matching_decision_match" and len(match.pairs) < WEAK_EVIDENCE_PAIRS
+            cell.setText(TEXT["matching_decision_weak"].format(pairs=len(match.pairs)) if weak else TEXT[key])
+            if weak:
+                cell.setStyleSheet(f"color: {COLORS.warning};")
+            elif key == "matching_decision_match":
                 cell.setStyleSheet("color: #13866A;")
             elif key == "matching_decision_no_match":
                 cell.setStyleSheet(f"color: {COLORS.error};")

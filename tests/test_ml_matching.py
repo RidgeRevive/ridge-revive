@@ -113,3 +113,21 @@ class MLMatchingTests(unittest.TestCase):
         for threshold in (0, 101, float("nan")):
             with self.assertRaises(ValueError):
                 MLMatcher(model.weights, model.intercept, threshold)
+
+
+class MinimumPairsTests(unittest.TestCase):
+    def test_min_pairs_blocks_weak_matches_and_round_trips(self):
+        from src.matching.ml_matcher import _COLUMNS
+        from src.matching.types import MatchResult
+
+        model = MLMatcher((0.0,) * len(_COLUMNS), 0.0, threshold=50.0, min_pairs=5)
+        weak = MatchResult(99.0, pairs=((0, 0), (1, 1), (2, 2)))
+        strong = MatchResult(99.0, pairs=tuple((i, i) for i in range(5)))
+        self.assertFalse(model.accepts(weak))
+        self.assertTrue(model.accepts(strong))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "model.json"
+            model.save(path)
+            self.assertEqual(MLMatcher.load(path).min_pairs, 5)
+        with self.assertRaises(ValueError):
+            MLMatcher(model.weights, 0.0, threshold=50.0, min_pairs=-1)

@@ -266,6 +266,18 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertNotEqual(self.controls.detection_status.text(), TEXT["detection_needs_review"])
 
+    def test_low_confidence_label_warns_but_stays_usable(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .44))
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(),
+                         TEXT["detection_low_confidence"].format(confidence=.44))
+        self.assertEqual(self.detection("damage"), DAMAGE_LABELS[DamageType.BLUR.value])
+
+    def test_confident_label_shows_plain_ai_status(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .5))
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(), TEXT["detection_ai"])
+
     def test_localized_damage_is_shown_separately_from_exclusions(self):
         def localized(image):
             damage = np.zeros(image.shape, bool)

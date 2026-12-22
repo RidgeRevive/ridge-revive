@@ -289,7 +289,13 @@ class RestorationPage(QWidget):
         request = restoration.request
         summary = self.summary = summarize(restoration)
         self.labels_note.setText(label_summary(result))
-        self.method.setText(TEXT["restoration_method_" + request.damage_type.value])
+        try:
+            from src.restoration.adaptive_restorer import learned_model_name
+            learned = learned_model_name(request)
+        except Exception:
+            learned = None
+        self.method.setText(TEXT["restoration_method_learned"].format(model=learned) if learned
+                            else TEXT["restoration_method_" + request.damage_type.value])
 
         def share(count: int) -> str:
             return f"{count:,} ({count/summary.total*100:.1f}%)"
