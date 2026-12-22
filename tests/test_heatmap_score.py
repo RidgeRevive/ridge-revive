@@ -103,9 +103,7 @@ class ScoreTests(unittest.TestCase):
         self.assertIsNone(report.ridge_clarity)
 
     def test_compare_with_reference(self):
-        # Noise must clearly exceed the speckle real prints already carry
-        # (~30 gray levels); weaker noise barely moves the calibrated score.
-        damaged = noisy(self.clean, 60, seed=2)
+        damaged = noisy(self.clean, 30, seed=2)
         result = compare(damaged, self.clean, self.mask, reference=self.clean)
         self.assertGreater(result.score_delta, 0)
         self.assertEqual(result.psnr_after, math.inf)

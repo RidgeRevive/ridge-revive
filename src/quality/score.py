@@ -12,9 +12,9 @@ to 0-100.
 damaged images of subjects 1-15, plus full-image noise, blur and low-contrast
 versions of their clean prints. On the held-out subjects 16-30 the score
 falls with severity for blur, noise and low contrast, and its Spearman
-correlation with SSIM is 0.31 (the old hand-set score: -0.10, rising with
-blur). Mild or moderate noise moves the score little because SOCOFing prints
-already carry speckle texture of about that level.
+correlation with SSIM is 0.33 (the old hand-set score: -0.10, rising with
+blur). The dataset's mild and moderate noise moves the score little because
+SOCOFing prints already carry speckle texture of a similar level.
 
 The constants describe 500 dpi SOCOFing prints (ridges ~3 px apart). Images
 from another source are judged by those norms: re-run the calibration when
@@ -32,15 +32,15 @@ from src.quality import metrics
 CLEAN_REFERENCE = {
     "sharpness": 60700.0,   # Laplacian variance
     "contrast": 0.417,      # RMS contrast
-    "noise_sigma": 35.4,    # SOCOFing prints carry speckle texture of their own
+    "noise_sigma": 27.7,    # SOCOFing prints carry speckle texture of their own
     "ridge_clarity": 0.725,  # mean orientation coherence
 }
 # Penalty weights (non-negative least squares, see src.quality.calibration).
 WEIGHTS = {
-    "sharpness": 0.083,
-    "contrast": 0.172,
-    "noise_sigma": 0.168,
-    "ridge_clarity": 0.474,
+    "sharpness": 0.084,
+    "contrast": 0.170,
+    "noise_sigma": 0.163,
+    "ridge_clarity": 0.444,
 }
 _EPS = 1e-9
 

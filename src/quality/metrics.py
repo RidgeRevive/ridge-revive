@@ -71,10 +71,10 @@ def contrast(image: Gray, eligible: Mask) -> float:
     return float(values.std() / 255.0)
 
 
-# Pre-blur (0.7 -> 3 px), Sobel (1) and tensor window (2.0 -> 6 px) for the
-# ridge direction, plus the furthest along-ridge sample (2 px).
+# Along-ridge sample offsets. The ridge direction uses the same structure
+# tensor as ridge_clarity, so noise needs the same footprint (CLARITY_RADIUS);
+# the samples (2 px plus 1 for interpolation) stay well inside it.
 _NOISE_STEPS = (1, 2)
-NOISE_RADIUS = 3 + 1 + int(math.ceil(3 * 2.0)) + max(_NOISE_STEPS)
 
 
 def noise_sigma(image: Gray, eligible: Mask) -> float:
@@ -89,10 +89,9 @@ def noise_sigma(image: Gray, eligible: Mask) -> float:
     """
     _validate(image, eligible)
     img = image.astype(np.float64)
-    smooth = cv2.GaussianBlur(img, (0, 0), 0.7)
-    gx = cv2.Sobel(smooth, cv2.CV_64F, 1, 0, ksize=3)
-    gy = cv2.Sobel(smooth, cv2.CV_64F, 0, 1, ksize=3)
-    blur = lambda a: cv2.GaussianBlur(a, (0, 0), 2.0)
+    gx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=3)
+    blur = lambda a: cv2.GaussianBlur(a, (0, 0), _CLARITY_SIGMA)
     gxx, gyy, gxy = blur(gx * gx), blur(gy * gy), blur(gx * gy)
     theta = 0.5 * np.arctan2(2.0 * gxy, gxx - gyy)  # gradient direction
     dx, dy = -np.sin(theta), np.cos(theta)           # along-ridge direction
@@ -108,7 +107,7 @@ def noise_sigma(image: Gray, eligible: Mask) -> float:
             )
             n += 1
     residual = img - neighbours / n
-    values = _scored(residual, footprint_mask(eligible, NOISE_RADIUS), "noise")
+    values = _scored(residual, footprint_mask(eligible, CLARITY_RADIUS), "noise")
     mad = float(np.median(np.abs(values - np.median(values))))
     return 1.4826 * mad / math.sqrt(1.0 + 1.0 / n)
 
