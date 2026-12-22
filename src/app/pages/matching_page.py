@@ -1,12 +1,16 @@
 """Matching page: the original and the restored print against one reference.
 
 The page computes no score itself. Both match results come from
-src.matching.compare_matching (the classical matcher), run off the GUI
-thread; any change to the restoration or the reference retires earlier
-results instead of showing them as current.
+src.matching.compare_matching, run off the GUI thread, with either the
+classical matcher or the fitted logistic model (models/logistic.json, loaded
+with MLMatcher.load and decided with MLMatcher.accepts). Any change to the
+restoration, the reference or the algorithm retires earlier results instead
+of showing them as current. Masking is unchanged: compare_matching applies the
+probe's matching mask and the reference's own verified area for both matchers.
 """
 from dataclasses import dataclass
 from math import degrees
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QStandardPaths, Qt, QThreadPool, Signal
@@ -18,10 +22,37 @@ from PySide6.QtWidgets import (
 from src.app.text import TEXT
 from src.app.theme import COLORS, SPACE, TYPE, color, font
 from src.app.widgets.mask_editor import MaskEditorDialog
-from src.app.widgets.primitives import Card, action, label
+from src.app.widgets.primitives import Card, SelectionCombo, action, label
 
 PAIR_INK, POINT_INK = "#13866A", "#0FA3C2"
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)"
+CLASSICAL, ML = "classical", "ml"
+# Local weights, kept out of version control (see src/matching/README.md).
+MODEL_PATH = Path(__file__).resolve().parents[3]/"models"/"logistic.json"
+
+
+def load_ml_model(path: Path):
+    """Return (model, None) or (None, reason); a missing or invalid file never raises."""
+    from src.matching import MLMatcher
+    if not path.is_file():
+        return None, "missing"
+    try:
+        return MLMatcher.load(path), None
+    except Exception as error:  # Paths stay out of the message.
+        return None, type(error).__name__
+
+
+def ml_decision(model, result) -> str:
+    """Text key for model.accepts(): match, no match, insufficient data or score only."""
+    if model is None:
+        return ""
+    try:
+        decision = model.accepts(result)
+    except ValueError:
+        return "matching_decision_no_threshold"
+    if decision is None:
+        return "matching_decision_insufficient"
+    return "matching_decision_match" if decision else "matching_decision_no_match"
 
 
 def _gray_image(gray: np.ndarray) -> QImage:
@@ -133,6 +164,8 @@ class MatchOutcome:
     """A finished MatchingComparison for one (restoration, reference) generation."""
 
     comparison: object
+    algorithm: str = CLASSICAL
+    model: object = None  # The MLMatcher that produced the scores, if any.
 
 
 class _MatchSignals(QObject):
@@ -141,8 +174,10 @@ class _MatchSignals(QObject):
 
 
 class _MatchTask(QRunnable):
-    def __init__(self, generation: int, restoration, image, exclusion_mask):
+    def __init__(self, generation: int, restoration, image, exclusion_mask, algorithm=CLASSICAL, model=None):
         super().__init__()
+        self.algorithm = algorithm
+        self.model = model
         self.generation = generation
         self.restoration = restoration
         self.image = image
@@ -152,11 +187,13 @@ class _MatchTask(QRunnable):
     def run(self) -> None:
         try:
             from src.matching import compare_matching
-            comparison = compare_matching(self.restoration, reference_result(self.image, self.exclusion_mask))
+            # matcher=None keeps the classical baseline.
+            comparison = compare_matching(self.restoration, reference_result(self.image, self.exclusion_mask),
+                                          matcher=self.model)
         except Exception as error:  # Dependency text can hold paths; show the type only.
             self.signals.failed.emit(self.generation, type(error).__name__)
         else:
-            self.signals.finished.emit(self.generation, MatchOutcome(comparison))
+            self.signals.finished.emit(self.generation, MatchOutcome(comparison, self.algorithm, self.model))
 
 
 # Metric key, label key, format.
@@ -166,6 +203,7 @@ ROWS = (
     ("score", "matching_metric_score"),
     ("rotation", "matching_metric_rotation"),
     ("shift", "matching_metric_shift"),
+    ("decision", "matching_metric_decision"),
 )
 
 
@@ -185,6 +223,8 @@ class MatchingPage(QWidget):
         # Retired tasks stay referenced until they report, so their signals live on.
         self._inflight: dict[int, _MatchTask] = {}
         self._side = "after"
+        self.model_path = MODEL_PATH
+        self._model_warning = ""
 
         column = QHBoxLayout(self)
         column.setContentsMargins(24, SPACE.sm, 24, SPACE.sm)
@@ -213,6 +253,16 @@ class MatchingPage(QWidget):
         buttons.addWidget(self.open_button)
         buttons.addWidget(self.verify_button)
         side.addLayout(buttons)
+        side.addWidget(label(TEXT["matching_algorithm"], size=TYPE.caption, bold=True, role="secondary"))
+        self.algorithm_combo = SelectionCombo()
+        self.algorithm_combo.addItem(TEXT["matching_algorithm_classical"], CLASSICAL)
+        self.algorithm_combo.addItem(TEXT["matching_algorithm_ml"], ML)
+        self.algorithm_combo.currentIndexChanged.connect(self._algorithm_changed)
+        side.addWidget(self.algorithm_combo)
+        self.model_status = label("", size=TYPE.caption, role="secondary")
+        self.model_status.setWordWrap(True)
+        self.model_status.hide()
+        side.addWidget(self.model_status)
         self.run_button = action(TEXT["matching_run"], primary=True, enabled=False)
         self.run_button.clicked.connect(self.start_match)
         side.addWidget(self.run_button)
@@ -269,9 +319,9 @@ class MatchingPage(QWidget):
         self.status = label("", size=TYPE.caption, bold=True)
         self.status.setWordWrap(True)
         results.addWidget(self.status)
-        note = label(TEXT["matching_help"], size=TYPE.caption, role="secondary")
-        note.setWordWrap(True)
-        results.addWidget(note)
+        self.note = label(TEXT["matching_help"], size=TYPE.caption, role="secondary")
+        self.note.setWordWrap(True)
+        results.addWidget(self.note)
         column.addWidget(self.results_card, 1)
         self._refresh()
 
@@ -283,6 +333,13 @@ class MatchingPage(QWidget):
     @property
     def running(self) -> bool:
         return self._task is not None
+
+    @property
+    def algorithm(self) -> str:
+        return self.algorithm_combo.currentData()
+
+    def set_algorithm(self, algorithm: str) -> None:
+        self.algorithm_combo.setCurrentIndex(self.algorithm_combo.findData(algorithm))
 
     @property
     def reference_exclusion(self) -> np.ndarray | None:
@@ -345,6 +402,23 @@ class MatchingPage(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.set_reference_exclusion(dialog.exclusion_mask)
 
+    def _algorithm_changed(self) -> None:
+        # Scores from different matchers are not comparable: retire old results.
+        self._model_warning = ""
+        if self.algorithm == ML:
+            _, error = load_ml_model(self.model_path)
+            self._model_warning = self._model_error_text(error)
+        self._invalidate()
+        self._refresh()
+
+    @staticmethod
+    def _model_error_text(error: str | None) -> str:
+        if error is None:
+            return ""
+        if error == "missing":
+            return TEXT["matching_model_missing"]
+        return TEXT["matching_model_failed"].format(message=error)
+
     def _can_run(self) -> bool:
         return (self._result is not None
                 and self._reference_image is not None and self._reference_exclusion is not None
@@ -353,10 +427,18 @@ class MatchingPage(QWidget):
     def start_match(self) -> bool:
         if not self._can_run():
             return False
+        model = None
+        if self.algorithm == ML:
+            # Reload on every run so a model placed in models/ later is picked up.
+            model, error = load_ml_model(self.model_path)
+            self._model_warning = self._model_error_text(error)
+            if model is None:
+                self._refresh()
+                return False
         self._generation += 1
         self._outcome = None
         task = _MatchTask(self._generation, self._result.restoration,
-                          self._reference_image, self._reference_exclusion.copy())
+                          self._reference_image, self._reference_exclusion.copy(), self.algorithm, model)
         task.signals.finished.connect(self._finished)
         task.signals.failed.connect(self._failed)
         self._task = task
@@ -400,6 +482,11 @@ class MatchingPage(QWidget):
         self.reference_preview.set_image(image, exclusion)
         self.verify_button.setEnabled(image is not None and not self.running)
         self.open_button.setEnabled(not self.running)
+        self.algorithm_combo.setEnabled(not self.running)
+        self.model_status.setText(self._model_warning)
+        self.model_status.setStyleSheet(f"color: {COLORS.error};" if self._model_warning else "")
+        self.model_status.setVisible(bool(self._model_warning))
+        self.note.setText(TEXT["matching_help_ml" if self.algorithm == ML else "matching_help"])
         self.run_button.setEnabled(self._can_run())
         self.run_button.setText(TEXT["matching_running" if self.running else "matching_run"])
 
@@ -409,6 +496,8 @@ class MatchingPage(QWidget):
             status = TEXT["matching_need_result"]
         elif image is None or exclusion.all():
             status = TEXT["matching_need_reference"]
+        elif self._model_warning and self.algorithm == ML:
+            status = self._model_warning
         elif self._outcome is None:
             status = TEXT["matching_ready"]
         else:
@@ -448,6 +537,8 @@ class MatchingPage(QWidget):
         after = values(None if comparison is None else comparison.after)
         formats = {"score": "{:.1f}", "rotation": "{:+.1f}°", "shift": "{:.1f} px"}
         for key, cells in self.cells.items():
+            if key == "decision":
+                continue
             fmt = formats.get(key, "{:,}")
             pair = (before[key], after[key])
             for cell, value in zip(cells, pair):
@@ -463,10 +554,30 @@ class MatchingPage(QWidget):
             cells[2].setText(("+" if delta >= 0 else "−") + text)
             if key in ("matched", "score") and abs(delta) > 1e-12:
                 cells[2].setStyleSheet(f"color: {'#13866A' if delta > 0 else COLORS.error};")
+        self._refresh_decisions()
         if comparison is not None:
             for key, stage in (("before", comparison.before), ("after", comparison.after)):
                 if not stage.match.skipped and stage.match.alignment is None:
                     self.cells["rotation"][0 if key == "before" else 1].setText(TEXT["matching_no_alignment"])
+
+    def _refresh_decisions(self) -> None:
+        """ML decision from model.accepts() per side; the classical matcher makes none."""
+        cells = self.cells["decision"]
+        outcome = self._outcome
+        for col, stage_name in enumerate(("before", "after")):
+            cell = cells[col]
+            cell.setStyleSheet("")
+            if outcome is None or outcome.model is None:
+                cell.setText("—")
+                continue
+            key = ml_decision(outcome.model, getattr(outcome.comparison, stage_name).match)
+            cell.setText(TEXT[key])
+            if key == "matching_decision_match":
+                cell.setStyleSheet("color: #13866A;")
+            elif key == "matching_decision_no_match":
+                cell.setStyleSheet(f"color: {COLORS.error};")
+        cells[2].setText("—")
+        cells[2].setStyleSheet("")
 
     def _refresh_view(self) -> None:
         if self._result is None:
