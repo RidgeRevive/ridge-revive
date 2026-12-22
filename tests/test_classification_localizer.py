@@ -37,7 +37,7 @@ class LocalizerTests(unittest.TestCase):
         with torch.no_grad():
             for p in net.parameters():
                 p.zero_()
-            net.out.bias.fill_(-1.4)  # sigmoid is about 0.198
+            net.head.bias.fill_(-1.4)  # sigmoid is about 0.198
         self.data = dict(model_state=net.state_dict(), image_size=128,
                          localization_classes=list(CHANNELS))
         torch.save(self.data, self.path)
@@ -73,6 +73,12 @@ class LocalizerTests(unittest.TestCase):
         probs = 1 / (1 + np.exp(-4 * (pixels - .5)))
         expected = cv2.resize(probs, self.image.shape[::-1], interpolation=cv2.INTER_LINEAR) >= .6
         np.testing.assert_array_equal(mask, expected)
+
+    def test_secondary_unsafe_regions_survive_primary_noise(self):
+        adapter = TorchDamageLocalizer(self.path)
+        pred = prediction_with_localizer(self.image, D.NOISE, S.MILD, .9, adapter)
+        self.assertFalse(pred.damage_mask.any())
+        self.assertTrue(pred.exclusion_mask.all())
 
     def test_bad_checkpoint_and_metadata(self):
         self.path.write_bytes(b'broken')

@@ -100,8 +100,15 @@ def prediction_with_localizer(
     """Create a prediction and preserve safe fallback when localization fails."""
     if localizer is None or damage_type == DamageType.CLEAN:
         return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+    excluded = np.zeros(image.shape, dtype=np.bool_)
     try:
-        damage_mask = localizer.localize(image, damage_type, severity)
+        if callable(getattr(type(localizer), "localize_with_exclusions", None)):
+            masks = localizer.localize_with_exclusions(image, damage_type, severity)
+            if masks is None:
+                return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+            damage_mask, excluded = masks
+        else:
+            damage_mask = localizer.localize(image, damage_type, severity)
     except Exception:
         # Optional backend failures must not erase the classifier's prediction.
         logging.getLogger(__name__).warning("Damage localization failed", exc_info=True)
@@ -112,6 +119,6 @@ def prediction_with_localizer(
         damage_type,
         severity,
         damage_mask,
-        np.zeros(image.shape, dtype=np.bool_),
+        excluded,
         confidence,
     )

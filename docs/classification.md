@@ -73,8 +73,10 @@ with `model_state`. The default order is blur, noise, scratch, partial_missing,
 low_contrast. A localization_classes list overrides the order. Inputs are
 128 x 128 grayscale (INTER_AREA, scaled to [0, 1]). Resize probabilities with
 INTER_LINEAR before thresholding at 0.35, or 0.10 for scratch and partial
-missing. Checkpoint thresholds override these defaults. A primary damage
-mask cannot establish that secondary damage is absent.
+missing. Checkpoint thresholds override these defaults. For non-clean predictions,
+the classifier also excludes the union of both unsafe channels at the
+safety threshold independently of the primary label. Direct localize()
+returns only the primary mask.
 
 `TorchDamageClassifier` accepts an optional localizer whose public boundary is:
 

@@ -13,33 +13,34 @@ SIZE = 128
 
 def build_localizer():
     """Reference two-level U-Net. Outputs independent per-class logits."""
+    from collections import OrderedDict
     from torch import cat, nn
 
     def block(inputs, outputs):
-        return nn.Sequential(
+        return nn.Sequential(OrderedDict(layers=nn.Sequential(
             nn.Conv2d(inputs, outputs, 3, padding=1), nn.BatchNorm2d(outputs), nn.ReLU(),
             nn.Conv2d(outputs, outputs, 3, padding=1), nn.BatchNorm2d(outputs), nn.ReLU(),
-        )
+        )))
 
     class UNet(nn.Module):
         def __init__(self):
             super().__init__()
-            self.enc1 = block(1, 16)
-            self.enc2 = block(16, 32)
+            self.encoder1 = block(1, 16)
+            self.encoder2 = block(16, 32)
             self.pool = nn.MaxPool2d(2)
             self.bottleneck = block(32, 64)
             self.up2 = nn.ConvTranspose2d(64, 32, 2, stride=2)
-            self.dec2 = block(64, 32)
+            self.decoder2 = block(64, 32)
             self.up1 = nn.ConvTranspose2d(32, 16, 2, stride=2)
-            self.dec1 = block(32, 16)
-            self.out = nn.Conv2d(16, len(CHANNELS), 1)
+            self.decoder1 = block(32, 16)
+            self.head = nn.Conv2d(16, len(CHANNELS), 1)
 
         def forward(self, x):
-            a = self.enc1(x)
-            b = self.enc2(self.pool(a))
+            a = self.encoder1(x)
+            b = self.encoder2(self.pool(a))
             c = self.bottleneck(self.pool(b))
-            d = self.dec2(cat((self.up2(c), b), dim=1))
-            return self.out(self.dec1(cat((self.up1(d), a), dim=1)))
+            d = self.decoder2(cat((self.up2(c), b), dim=1))
+            return self.head(self.decoder1(cat((self.up1(d), a), dim=1)))
 
     return UNet()
 
@@ -77,6 +78,12 @@ class TorchDamageLocalizer:
     def localize(self, image: np.ndarray, damage_type: DamageType,
                  severity: Severity) -> np.ndarray | None:
         """True marks damage. None means unavailable. Empty masks remain empty."""
+        masks = self.localize_with_exclusions(image, damage_type, severity)
+        return None if masks is None else masks[0]
+
+    def localize_with_exclusions(self, image: np.ndarray, damage_type: DamageType,
+                                 severity: Severity) -> tuple[np.ndarray, np.ndarray] | None:
+        """Return primary damage and independent unsafe regions from one pass."""
         import torch
 
         if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
@@ -93,10 +100,19 @@ class TorchDamageLocalizer:
         resized = cv2.resize(image, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
         inputs = torch.from_numpy(resized.astype(np.float32) / 255.0)[None, None]
         with torch.no_grad():
-            logits = self._model(inputs.to(self._device))[0, self._channels.index(damage_type.value)]
+            logits = self._model(inputs.to(self._device))[0]
             if not torch.isfinite(logits).all():
                 return None
             probabilities = logits.sigmoid().cpu().numpy()
         h, w = image.shape
-        aligned = cv2.resize(probabilities, (w, h), interpolation=cv2.INTER_LINEAR)
-        return aligned >= (self._unsafe if damage_type in UNSAFE else self._threshold)
+
+        def aligned(kind):
+            channel = probabilities[self._channels.index(kind.value)]
+            return cv2.resize(channel, (w, h), interpolation=cv2.INTER_LINEAR)
+
+        primary = aligned(damage_type)
+        damage = primary >= (self._unsafe if damage_type in UNSAFE else self._threshold)
+        excluded = np.zeros(image.shape, dtype=bool)
+        for kind in UNSAFE:
+            excluded |= damage if kind == damage_type else aligned(kind) >= self._unsafe
+        return damage, excluded
