@@ -182,6 +182,7 @@ class BiometricViewport(QWidget):
             raise ValueError(TEXT["load_failed"])
         # Unknown verification never means all pixels verified. No request is run.
         excluded = np.frombuffer(np.ones(snapshot.shape, np.bool_).tobytes(), np.bool_).reshape(snapshot.shape)
+        self.source_path = None
         self.original_image = snapshot
         self.exclusion_mask = excluded
         self.display_image = display
@@ -969,6 +970,7 @@ class ViewportPanel(Card):
 
     @Slot(object, str)
     def _complete_load(self, image: np.ndarray | None, error: str) -> None:
+        source = self._task.path if self._task is not None else None
         self._task = None
         self.load_button.setEnabled(True)
         self.load_button.setText(TEXT["load"])
@@ -980,6 +982,7 @@ class ViewportPanel(Card):
             if image is None:
                 raise ValueError(error)
             self.viewport.set_image(image)
+            self.viewport.source_path = Path(source) if source else None
         except (OSError, ValueError, TypeError, MemoryError):
             # Keep the previous preview on failure; no paths or biometric data in logs.
             self._set_message(TEXT["load_failed"] + " " + TEXT["load_limit"], error=True)

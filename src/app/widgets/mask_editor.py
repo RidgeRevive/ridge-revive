@@ -1,9 +1,10 @@
 """Paint the verification mask, and an optional damage mask, over the source image.
 
 The editor only records the user's own declarations. It never infers which
-pixels are trustworthy: every verified or damaged pixel is one the user painted
-or selected explicitly with "Verify whole image".
+pixels are trustworthy. Importing damage never changes verification.
 """
+from pathlib import Path
+
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -126,7 +127,7 @@ class MaskEditorDialog(QDialog):
 
     def __init__(self, image: np.ndarray, exclusion_mask: np.ndarray,
                  damage_mask: np.ndarray | None, *, damage_needed: bool,
-                 damage_tools: bool = True, title: str | None = None, parent=None):
+                 source_path: Path | None = None, damage_tools: bool = True, title: str | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title or TEXT["mask_editor_title"])
         self.setModal(True)
@@ -140,6 +141,13 @@ class MaskEditorDialog(QDialog):
                           size=TYPE.caption, role="secondary")
         help_text.setWordWrap(True)
         column.addWidget(help_text)
+        if damage_tools and source_path and source_path.parent.name == "images":
+            mask_path = source_path.parent.parent / "masks" / (source_path.stem + "__damage.png")
+            if mask_path.is_file():
+                load = action("Load dataset mask")
+                load.setToolTip("Replace the red layer with the paired damage mask. Verification stays unchanged.")
+                load.clicked.connect(lambda: self.load_dataset_mask(mask_path, load))
+                column.addWidget(load)
 
         tools = QHBoxLayout()
         tools.setSpacing(SPACE.md)
@@ -187,6 +195,29 @@ class MaskEditorDialog(QDialog):
         column.addLayout(footer)
         self.canvas.changed.connect(self._update_summary)
         self._update_summary()
+
+    def load_dataset_mask(self, path, button):
+        """Only import a same-size binary PNG into the editable damage layer."""
+        try:
+            if path.stat().st_size > 2_000_000:
+                raise ValueError
+            raw = path.read_bytes()
+            h, w = self.canvas.damage.shape
+            if (raw[:8] != b"\x89PNG\r\n\x1a\n" or int.from_bytes(raw[16:20], "big") != w
+                    or int.from_bytes(raw[20:24], "big") != h):
+                raise ValueError
+            mask = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
+            if (mask is None or mask.shape != (h, w) or not mask.any()
+                    or not np.isin(mask, [0, 255]).all()):
+                raise ValueError
+        except (OSError, ValueError, cv2.error):
+            button.setText("Invalid dataset mask · paint manually")
+            return
+        self.canvas.damage[:] = mask != 0
+        self.canvas._rebuild_overlay()
+        self.canvas.update()
+        self.canvas.changed.emit()
+        button.setText("Dataset mask loaded · reload")
 
     def _update_summary(self) -> None:
         total = self.canvas.verified.size

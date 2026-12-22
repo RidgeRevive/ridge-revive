@@ -30,7 +30,7 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     assert mask is not None
     sigma = _SIGMA[request.severity]
     # Match the default kernel size used by OpenCV for uint8 sources.
-    radius = round(3 * sigma)
+    radius = int(3 * sigma + 0.5)
     x, y, w, h = cv2.boundingRect(mask.astype(np.uint8))
     halo = 2 * radius
     roi = np.s_[max(0, y-halo):y+h+halo, max(0, x-halo):x+w+halo]
@@ -45,9 +45,15 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     estimate = observed.copy()
     trial = estimate.copy()
     # Early stopping limits amplification of quantization and mask errors.
-    for i in range(64):
+    steps = 600 if request.severity == Severity.MODERATE else 240
+    if active.size > 65536:
+        steps = 64
+    for i in range(steps):
         residual = observed - blur(trial)
         residual[~active] = 0
+        # Do not amplify misaligned mask boundaries or mismatched blur.
+        if i == 64 and np.mean(np.abs(residual[active])) > 1.0:
+            break
         updated = np.clip(trial + blur(residual), 0, 255)
         updated[~active] = observed[~active]
         trial = updated + (i / (i + 3)) * (updated - estimate)

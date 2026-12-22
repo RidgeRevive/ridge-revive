@@ -529,6 +529,7 @@ class CommandCenter(QWidget):
         if shown is None and prediction is not None and not self.prediction_overridden:
             shown = prediction.damage_mask
         dialog = MaskEditorDialog(viewport.original_image, viewport.exclusion_mask, shown,
+                                  source_path=getattr(viewport, "source_path", None),
                                   damage_needed=damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING),
                                   parent=self.window())
         if dialog.exec() != QDialog.DialogCode.Accepted:

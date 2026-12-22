@@ -56,6 +56,29 @@ class MaskEditorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = create_application([])
 
+    def test_dataset_mask_is_opt_in_and_does_not_verify_pixels(self):
+        from PySide6.QtWidgets import QPushButton
+        image = ridges()
+        mask = np.zeros_like(image, dtype=np.uint8)
+        mask[15:36, 20:52] = 255
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "images" / "sample.png"
+            path = Path(folder) / "masks" / "sample__damage.png"
+            path.parent.mkdir()
+            path.write_bytes(cv2.imencode(".png", mask)[1].tobytes())
+            dialog = MaskEditorDialog(image, np.ones(image.shape, bool), None,
+                                      damage_needed=False, source_path=source)
+            self.addCleanup(dialog.close)
+            button = next(b for b in dialog.findChildren(QPushButton)
+                          if b.text() == "Load dataset mask")
+            self.assertIsNone(dialog.damage_mask)
+            button.click()
+            np.testing.assert_array_equal(dialog.damage_mask, mask != 0)
+            self.assertTrue(dialog.exclusion_mask.all())
+            path.write_bytes(b"bad")
+            button.click()
+            np.testing.assert_array_equal(dialog.damage_mask, mask != 0)
+
     def test_starts_from_the_current_masks_and_paints_only_what_the_user_marks(self):
         image = ridges()
         excluded = np.ones(image.shape, bool)
