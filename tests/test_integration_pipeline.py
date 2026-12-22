@@ -462,16 +462,18 @@ class PipelineTests(unittest.TestCase):
     def test_empirical_gaussian_and_clarity_support_match_guard_assumptions(self):
         impulse = np.zeros((65, 65), np.float64)
         impulse[32, 32] = 1.0
-        blurred = cv2.GaussianBlur(impulse, (0, 0), 2.0)
-        self.assertEqual(int(np.abs(np.argwhere(blurred != 0) - 32).max()), 8)
+        # The clarity Gaussian window is fixed at 13x13 (radius 6), plus Sobel (1).
+        blurred = cv2.GaussianBlur(impulse, (13, 13), 2.0)
+        self.assertEqual(int(np.abs(np.argwhere(blurred != 0) - 32).max()), 6)
+        self.assertEqual(CLARITY_RADIUS, 7)
         image = np.random.default_rng(811).integers(0, 256, (65, 65), dtype=np.uint8)
         changed = image.copy()
         changed[32, 32] = 255 - changed[32, 32]
         delta = np.abs(coherence_map(image) - coherence_map(changed))
         y, x = np.mgrid[:65, :65]
         distance = np.maximum(abs(y - 32), abs(x - 32))
-        self.assertTrue((delta[distance == 9] > 0).any())
-        self.assertFalse((delta[distance > 9] != 0).any())
+        self.assertTrue((delta[distance == CLARITY_RADIUS] > 0).any())
+        self.assertFalse((delta[distance > CLARITY_RADIUS] != 0).any())
 
     def test_complex_masks_are_invariant_with_independent_footprint_oracle(self):
         rng = np.random.default_rng(20261216)

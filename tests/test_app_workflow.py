@@ -316,6 +316,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(matching.running)
         self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
 
+    def test_skipped_comparison_is_never_shown_as_a_zero_score(self):
+        matching = self.window.matching_page
+        self.restore(impression(finger(0), 0, 0, (5, 4), noise=40), Severity.MODERATE)
+        matching.set_reference(finger(0))
+        matching.set_reference_exclusion(np.zeros(finger(0).shape, bool))
+        self.assertTrue(matching.start_match())
+        self.assertTrue(self.wait(lambda: not matching.running))
+        # Deliver the same outcome with the restored side skipped (too few minutiae).
+        from dataclasses import replace
+        from src.matching import MatchResult
+        outcome = matching.outcome
+        after = replace(outcome.comparison.after, match=MatchResult(None, skip_reason="too few minutiae"))
+        matching._finished(matching._generation, replace(outcome, comparison=replace(outcome.comparison, after=after)))
+        self.assertTrue(matching.outcome.comparison.after.match.skipped)
+        for key in ("matched", "score"):
+            self.assertEqual(matching.cells[key][1].text(), "—")
+        caption = matching.pair_view.captions[0]
+        self.assertNotIn(TEXT["matching_pairs"], caption)
+        self.assertIn(TEXT["matching_decision_insufficient"], caption)
+
     def test_view_minutiae_draws_the_shown_comparison_and_retires_with_it(self):
         from src.app.pages.matching_page import MinutiaeDialog
         matching = self.window.matching_page

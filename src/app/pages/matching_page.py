@@ -782,7 +782,9 @@ class MatchingPage(QWidget):
         reference = comparison.reference.extraction.features
         probe_points = [] if features is None else [(m.x, m.y) for m in features.minutiae]
         reference_points = [] if reference is None else [(m.x, m.y) for m in reference.minutiae]
-        count = f"{len(result.pairs):,} {TEXT['matching_pairs']}"
+        # A skipped stage was never compared: show no count rather than zero pairs.
+        count = (TEXT["matching_decision_insufficient"] if stage.matched_count is None
+                 else f"{stage.matched_count:,} {TEXT['matching_pairs']}")
         self.pair_view.set_images(probe_image, self._reference_image, probe_points, reference_points,
                                   result.pairs, captions=(captions[0] + " · " + count, captions[1]))
 
