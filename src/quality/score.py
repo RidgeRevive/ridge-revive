@@ -1,26 +1,49 @@
 """Overall quality score (0-100) and before/after comparison.
 
-The score is a weighted mix of normalized metrics. The weights and scales
-below are starting values: calibrate them on the project's dataset in the
-experiments phase and report the final values in the paper.
+The score estimates how close an image is to an undamaged print: roughly
+100 x SSIM against the clean source. Each metric is compared with its typical
+value on clean prints (``CLEAN_REFERENCE``) and only the harmful direction is
+penalised (less sharpness, contrast or ridge clarity; more noise), as a log
+ratio. The penalties are combined with ``WEIGHTS`` and the result is clipped
+to 0-100.
+
+``CLEAN_REFERENCE`` and ``WEIGHTS`` were fitted by non-negative least squares
+(``src.quality.calibration``) on Person 2's SOCOFing-based dataset: clean and
+damaged images of the team's train and validation subjects, plus full-image
+noise, blur and low-contrast versions of their clean prints. On the held-out
+test subjects (7, 10, 17, 21) the score falls with severity for blur, noise
+and low contrast, and its Spearman correlation with SSIM is 0.36 (the old
+hand-set score: -0.10, rising with blur). The dataset's mild and moderate
+noise moves the score little because SOCOFing prints already carry speckle
+texture of a similar level.
+
+The constants describe 500 dpi SOCOFing prints (ridges ~3 px apart). Images
+from another source are judged by those norms: re-run the calibration when
+the resolution or sensor changes.
 """
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
 from src.common.contracts import Gray, Mask
 from src.quality import metrics
 
-# (weight, normalizer) -- each normalizer maps a raw metric to 0-1, higher = better.
-WEIGHTS = {
-    "ridge_clarity": 0.50,
-    "contrast": 0.20,
-    "sharpness": 0.15,
-    "noise": 0.15,
+# Median metric values of clean prints (calibration subjects).
+CLEAN_REFERENCE = {
+    "sharpness": 62000.0,   # Laplacian variance
+    "contrast": 0.415,      # RMS contrast
+    "noise_sigma": 28.1,    # SOCOFing prints carry speckle texture of their own
+    "ridge_clarity": 0.720,  # mean orientation coherence
 }
-CONTRAST_FULL = 0.25    # RMS contrast at or above this counts as 1.0
-SHARPNESS_HALF = 500.0  # Laplacian variance that maps to 0.5
-NOISE_ZERO = 25.0       # noise sigma (gray levels) at or above this counts as 0.0
+# Penalty weights (non-negative least squares, see src.quality.calibration).
+WEIGHTS = {
+    "sharpness": 0.084,
+    "contrast": 0.162,
+    "noise_sigma": 0.158,
+    "ridge_clarity": 0.406,
+}
+_EPS = 1e-9
 
 
 @dataclass(frozen=True)
@@ -61,15 +84,23 @@ class Comparison:
         return self.after.score - self.before.score
 
 
-def combine(sharpness: float, contrast: float, noise_sigma: float, ridge_clarity: float) -> float:
-    """Weighted 0-100 score from raw metric values."""
-    parts = {
-        "ridge_clarity": min(max(ridge_clarity, 0.0), 1.0),
-        "contrast": min(contrast / CONTRAST_FULL, 1.0),
-        "sharpness": sharpness / (sharpness + SHARPNESS_HALF),
-        "noise": max(1.0 - noise_sigma / NOISE_ZERO, 0.0),
+def penalties(sharpness: float, contrast: float, noise_sigma: float,
+              ridge_clarity: float) -> dict[str, float]:
+    """One-sided penalty per metric (0 = at least as good as a clean print)."""
+    ref = {k: max(v, _EPS) for k, v in CLEAN_REFERENCE.items()}
+    return {
+        "sharpness": max(0.0, math.log(ref["sharpness"] / max(sharpness, _EPS))),
+        "contrast": max(0.0, math.log(ref["contrast"] / max(contrast, _EPS))),
+        "noise_sigma": max(0.0, math.log(max(noise_sigma, _EPS) / ref["noise_sigma"])),
+        "ridge_clarity": max(0.0, (ref["ridge_clarity"] - ridge_clarity) / ref["ridge_clarity"]),
     }
-    return 100.0 * sum(WEIGHTS[k] * v for k, v in parts.items())
+
+
+def combine(sharpness: float, contrast: float, noise_sigma: float, ridge_clarity: float) -> float:
+    """0-100 score from raw metric values (about 100 x expected SSIM)."""
+    p = penalties(sharpness, contrast, noise_sigma, ridge_clarity)
+    loss = sum(WEIGHTS[k] * v for k, v in p.items())
+    return 100.0 * min(max(1.0 - loss, 0.0), 1.0)
 
 
 def assess(image: Gray, eligible: Mask) -> QualityReport:

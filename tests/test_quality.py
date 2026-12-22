@@ -58,6 +58,11 @@ class MetricTests(unittest.TestCase):
         estimate = noise_sigma(noisy(flat, 10), ALL(flat))
         self.assertAlmostEqual(estimate, 10, delta=1.5)
 
+    def test_noise_estimate_ignores_fine_ridges(self):
+        fine = ridges(96, period=3.2)
+        self.assertLess(noise_sigma(fine, ALL(fine)), 2.0)
+        self.assertAlmostEqual(noise_sigma(noisy(fine, 15), ALL(fine)), 15.0, delta=3.0)
+
     def test_noise_lowers_ridge_clarity(self):
         self.assertGreater(ridge_clarity(self.clean, self.mask), 0.95)
         self.assertLess(ridge_clarity(noisy(self.clean, 60), self.mask),
