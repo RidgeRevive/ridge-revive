@@ -215,7 +215,7 @@ class ConfidenceGateTests(unittest.TestCase):
 
     def test_defaults(self):
         self.assertEqual(set(UNSAFE_LABELS), {D.SCRATCH, D.PARTIAL_MISSING})
-        self.assertTrue(0.0 < DEFAULT_UNSAFE_CONFIDENCE < 1.0)
+        self.assertIsNone(DEFAULT_UNSAFE_CONFIDENCE)
 
     def test_review_prediction_blocks_the_whole_image(self):
         shape = (8, 10)

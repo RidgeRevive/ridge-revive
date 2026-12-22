@@ -1,13 +1,12 @@
 """Check the classifier's confidence gate with the real checkpoint.
 
 1. Threshold selection on the validation subjects only: sweep candidate
-   values of ``unsafe_confidence`` and keep the one with the highest damage
-   accuracy (ties: the lower value).
+   values and plain argmax. Prefer no gate on ties, then the lower threshold.
 2. Report on the test subjects, plain argmax versus the gate: damage
    accuracy, how many predictions were gated, how many needed review, and
    whether any low-confidence prediction was turned into ``clean``.
 3. End to end on the test subjects with Person 4's protocol: prediction ->
-   unlocalized request -> AdaptiveRestorer -> logistic matcher against the
+   optionally localized request -> AdaptiveRestorer -> logistic matcher against the
    clean genuine reference and one impostor finger. Reports probes that
    cannot be matched, genuine rejections (unmatched counted as rejected) and
    false accepts.
@@ -15,7 +14,7 @@
 Run from the repository root::
 
     python scripts/check_confidence_gate.py \\
-        --classifier models/damage_classifier.pt --matcher models/logistic.json
+        --classifier models/damage_classifier.pt --matcher models/logistic.json --localizer models/damage_localizer.pt
 
 Needs requirements-training.txt (PyTorch) and data/prepared/.
 """
@@ -32,11 +31,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.classification import load_grayscale, read_manifest, split_by_subject  # noqa: E402
-from src.classification.prediction import DamagePrediction  # noqa: E402
 from src.common.contracts import DamageType  # noqa: E402
 
 CANDIDATES = (0.5, 0.6, 0.7, 0.8, 0.9)
-Predictor = Callable[..., DamagePrediction]
 
 
 def label_stats(predict: Callable, records, gate_off: Callable | None = None) -> dict:
@@ -57,9 +54,10 @@ def label_stats(predict: Callable, records, gate_off: Callable | None = None) ->
 
 
 def select_threshold(make: Callable[[float | None], Callable], validation,
-                     candidates: Sequence[float] = CANDIDATES) -> tuple[float, list]:
-    rows = [(tau, label_stats(make(tau), validation)["accuracy"]) for tau in candidates]
-    best = max(rows, key=lambda t: (t[1], -t[0]))[0]
+                     candidates: Sequence[float] = CANDIDATES) -> tuple[float | None, list]:
+    options = [None, *sorted(set(candidates))]
+    rows = [(tau, label_stats(make(tau), validation)["accuracy"]) for tau in options]
+    best = max(rows, key=lambda t: t[1])[0]
     return best, rows
 
 
@@ -106,43 +104,43 @@ def end_to_end(predict: Callable, all_records, subset, matcher) -> dict:
             "unmatched_by_type": dict(unmatched_by)}
 
 
-def main(argv: Sequence[str] | None = None,
-         make: Callable[[float | None], Callable] | None = None) -> dict:
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--classifier", default="models/damage_classifier.pt")
-    p.add_argument("--matcher", default="models/logistic.json")
-    p.add_argument("--manifest", default="data/prepared/manifest.csv")
-    args = p.parse_args(argv)
+def rule(tau):
+    return "plain argmax" if tau is None else f"gate {tau:.2f}"
 
-    if make is None:
-        from src.classification.inference import TorchDamageClassifier
 
-        def make(tau):
-            return TorchDamageClassifier(Path(args.classifier), unsafe_confidence=tau).predict
-
-    records = read_manifest(Path(args.manifest))
-    _, validation, test = split_by_subject(records)
-    tau, sweep = select_threshold(make, validation)
-    print("Validation sweep (damage accuracy):",
-          ", ".join(f"{t:.2f}: {a:.4f}" for t, a in sweep), f"-> selected {tau:.2f}")
-    plain = make(None)
-    report = {"threshold": tau, "sweep": sweep}
-    for name, part in (("validation", validation), ("test", test)):
-        before = label_stats(plain, part)
-        after = label_stats(make(tau), part, gate_off=plain)
-        report[name] = (before, after)
-        print(f"{name}: accuracy {before['accuracy']:.4f} -> {after['accuracy']:.4f}; "
-              f"gated {after['gated']}, needs review {after['needs_review']}, "
-              f"gated to clean {after['gated_to_clean']}")
-
+def main(argv: Sequence[str] | None = None) -> dict:
+    from src.classification import TorchDamageClassifier, TorchDamageLocalizer
     from src.matching.ml_matcher import MLMatcher
-    matcher = MLMatcher.load(Path(args.matcher))
-    for label, predict in (("plain argmax", plain), (f"gate {tau:.2f}", make(tau))):
-        e = end_to_end(predict, records, test, matcher)
-        report[label] = e
-        print(f"{label}: unmatched {e['unmatched']}/{e['probes']}, genuine rejection "
-              f"{e['genuine_rejection']:.3f}, false accepts {e['false_accepts']}/"
-              f"{e['scored_impostors']}, unmatched by type {e['unmatched_by_type']}")
+
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--classifier", type=Path, default=Path("models/damage_classifier.pt"))
+    p.add_argument("--matcher", type=Path, default=Path("models/logistic.json"))
+    p.add_argument("--manifest", type=Path, default=Path("data/prepared/manifest.csv"))
+    p.add_argument("--localizer", type=Path, help="Optional U-Net checkpoint for matching")
+    args = p.parse_args(argv)
+    records = read_manifest(args.manifest)
+    _, validation, test = split_by_subject(records)
+    matcher = MLMatcher.load(args.matcher)
+    loc = TorchDamageLocalizer(args.localizer) if args.localizer else None
+    print("Localization:", args.localizer or "off")
+
+    # Gate decisions precede localization. Masks cannot change label accuracy.
+    def labels(tau):
+        return TorchDamageClassifier(args.classifier, unsafe_confidence=tau).predict
+
+    selected, sweep = select_threshold(labels, validation)
+    print("Validation accuracy:", ", ".join(f"{rule(t)} {a:.5f}" for t, a in sweep))
+    print("Selected:", rule(selected))
+    best_gate = max(sweep[1:], key=lambda item: item[1])[0]
+    report = {"threshold": selected, "sweep": sweep, "test": {}}
+    plain = labels(None)
+    # Include the former 0.70 default for comparison only, never for selection.
+    for tau in dict.fromkeys((None, best_gate, 0.7)):
+        stats = label_stats(labels(tau), test, gate_off=plain if tau is not None else None)
+        predict = TorchDamageClassifier(args.classifier, localizer=loc, unsafe_confidence=tau).predict
+        metrics = end_to_end(predict, records, test, matcher)
+        report["test"][rule(tau)] = {**stats, **metrics}
+        print(rule(tau), report["test"][rule(tau)])
     return report
 
 

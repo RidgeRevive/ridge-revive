@@ -14,10 +14,8 @@ from src.common.contracts import DamageType, Severity
 
 # Labels that exclude the whole image when predicted without localization.
 UNSAFE_LABELS = (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
-# Selected on the validation subjects (2, 8, 11, 13, 22) of the seed-42 split:
-# highest damage accuracy there. Correct scratch predictions are confident
-# (median ~0.97); wrong ones on clean, noisy and mild images are not (~0.55).
-DEFAULT_UNSAFE_CONFIDENCE = 0.7
+# Plain argmax won on the validation subjects with the released checkpoint.
+DEFAULT_UNSAFE_CONFIDENCE: float | None = None
 
 
 def choose_damage(probabilities: np.ndarray,

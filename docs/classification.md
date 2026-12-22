@@ -91,51 +91,44 @@ predictions conservatively exclude the whole image from matching. Other damage
 types retain the safe global-restoration behavior used before localization was
 connected. Clean predictions do not invoke the localizer.
 
-### Confidence gate for unsafe labels
+### Optional confidence gate for unsafe labels
 
-Without a usable localizer mask, a scratch or partial-missing prediction
-excludes the whole image, so `TorchDamageClassifier` only reports such a
-label automatically when its softmax probability is at least
-`unsafe_confidence` (default `0.7`). The gate runs before localization. Below
-that, `choose_damage` applies a fallback:
+The default `unsafe_confidence=None` keeps the classifier's most probable
+label. An explicit threshold enables the experimental gate before localization.
+When scratch or partial missing wins below the threshold, the next most
+probable non-unsafe label replaces it unless that label is clean. In that
+case the original label stays, `needs_review=True` blocks matching and
+the localizer is never called. This is a label decision, not a pixel
+threshold. A changed label can hide actual damage, especially without the
+secondary exclusions from the U-Net. Keep known exclusions in all cases.
 
-* the most probable *damage* label among blur, noise and low contrast is
-  reported instead;
-* a low-confidence prediction is never turned into `clean`: if `clean` would
-  be the most probable remaining label, the unsafe label is kept (the whole
-  image stays excluded) and `needs_review` is set on the `DamagePrediction`,
-  so a person decides. `needs_review` always blocks matching, and the
-  localizer is not called for such a prediction.
+Run with local checkpoints and the ordered prepared dataset:
 
-Pass `unsafe_confidence=None` for the plain argmax.
+```sh
+python scripts/check_confidence_gate.py --classifier models/damage_classifier.pt --matcher models/logistic.json --localizer models/damage_localizer.pt
+```
 
-**How the threshold was chosen.** Only the validation subjects (2, 8, 11,
-13, 22; seed-42 split) were used: the candidates 0.5, 0.6, 0.7, 0.8 and 0.9
-were swept and the value with the highest validation damage accuracy was kept
-(0.6312, 0.6388, **0.6538**, 0.6388, 0.6112). The test subjects (7, 10, 17,
-21) were only used afterwards to report the result.
-`scripts/check_confidence_gate.py` repeats the selection and all numbers
-below with the real checkpoint.
+Omit `--localizer` to reproduce the unlocalized pipeline. The label sweep
+runs before localization in either mode. Selection uses damage accuracy on
+800 validation images from subjects 2, 8, 11, 13 and 22 only. Ties prefer
+the baseline, then the lower numeric threshold.
 
-Results on the test subjects without a localizer (600 damaged probes; end to
-end means prediction -> unlocalized request -> AdaptiveRestorer -> logistic
-matcher, Person 4's protocol):
+| Gate | Off | 0.50 | 0.60 | 0.70 | 0.80 | 0.90 |
+|---|---:|---:|---:|---:|---:|---:|
+| Validation accuracy | 72.75% | 71.875% | 69.00% | 67.875% | 67.00% | 64.375% |
 
-| Rule | Damage accuracy | Probes that cannot be matched | Genuine rejection (incl. unmatched) | False accepts |
-|---|---|---|---|---|
-| Plain argmax | 64.8% | 338 / 600 | 60.2% | 0 / 262 |
-| Gate at 0.7 | 66.4% | 221 / 600 | 40.8% | 0 / 379 |
-| Dataset masks (user-painted, upper bound) | - | 89 / 600 | 18.0% | 0 |
+The released local classifier selected **off**. The table compares that
+baseline with the best numeric candidate and the former 0.70 default.
+The test set contains 640 synthetic and source images from subjects 7, 10,
+17 and 21. Matching uses predicted labels and U-Net masks on 600 damaged
+probes paired with their clean source and one different finger each.
 
-On these subjects the gate changed 136 test (215 validation) predictions, all
-to a damage label: no prediction fell back towards clean and none needed
-review. Undamaged images wrongly excluded drop from 36% to 15%. The cost is
-that more real scratch or partial-missing images go unflagged (10% to 32%);
-none of them caused a false accept. Most remaining unmatched probes are real
-scratch and partial-missing images, which the gate keeps excluded:
-localization (or a user-painted mask in the app's mask editor) is the
-remaining fix.
+| Gate | Test accuracy | Review | Unmatched | Genuine rejected | False accepts |
+|---|---:|---:|---:|---:|---:|
+| Off | 70.78% | 0 | 135 | 156/600 (26.00%) | 0/465 |
+| 0.50 | 69.84% | 26 | 133 | 154/600 (25.67%) | 0/467 |
+| 0.70 | 65.31% | 58 | 146 | 167/600 (27.83%) | 0/454 |
 
-Re-run `scripts/check_confidence_gate.py` once a real localizer is connected:
-with localized masks an unsafe label costs only its own region, so a lower
-threshold may then be preferable.
+Genuine rejections include unmatched probes. False accepts use only scored
+impostor pairs. The two fewer rejections at 0.50 did not determine threshold
+selection. These measurements do not establish performance on new captures.
