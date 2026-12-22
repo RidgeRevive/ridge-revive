@@ -2,7 +2,8 @@
 
 Procedure (subject-wise split, so the score is checked on unseen fingers):
 
-1. Calibration subjects (default 1-15): every image of the labelled dataset,
+1. Calibration subjects (the team's train + validation subjects from
+   ``split_by_subject``, seed 42; the test subjects are held out): every image of the labelled dataset,
    scored on its eligible pixels (not excluded), plus full-image Gaussian
    noise, blur and low-contrast versions of their clean prints, so the score
    also covers degradations stronger than the dataset's local damage.
@@ -114,11 +115,12 @@ def evaluate(rows: Sequence[dict], reference: dict, weights: dict) -> dict:
 def main(argv: Sequence[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--data", required=True, help="folder with manifest.csv, images/, masks/")
-    p.add_argument("--calib-subjects", type=int, default=15,
-                   help="subjects 1..N calibrate, the rest are held out")
     args = p.parse_args(argv)
 
-    subjects = {str(i) for i in range(1, args.calib_subjects + 1)}
+    from pathlib import Path
+    from src.classification import read_manifest, split_by_subject
+    train, val, _ = split_by_subject(read_manifest(Path(args.data) / "manifest.csv"))
+    subjects = {r.subject_id for r in train + val}
     rows = collect(args.data, subjects)
     reference, weights = fit(rows)
     report = evaluate(rows, reference, weights)

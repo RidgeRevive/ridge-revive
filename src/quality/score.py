@@ -9,12 +9,13 @@ to 0-100.
 
 ``CLEAN_REFERENCE`` and ``WEIGHTS`` were fitted by non-negative least squares
 (``src.quality.calibration``) on Person 2's SOCOFing-based dataset: clean and
-damaged images of subjects 1-15, plus full-image noise, blur and low-contrast
-versions of their clean prints. On the held-out subjects 16-30 the score
-falls with severity for blur, noise and low contrast, and its Spearman
-correlation with SSIM is 0.33 (the old hand-set score: -0.10, rising with
-blur). The dataset's mild and moderate noise moves the score little because
-SOCOFing prints already carry speckle texture of a similar level.
+damaged images of the team's train and validation subjects, plus full-image
+noise, blur and low-contrast versions of their clean prints. On the held-out
+test subjects (7, 10, 17, 21) the score falls with severity for blur, noise
+and low contrast, and its Spearman correlation with SSIM is 0.36 (the old
+hand-set score: -0.10, rising with blur). The dataset's mild and moderate
+noise moves the score little because SOCOFing prints already carry speckle
+texture of a similar level.
 
 The constants describe 500 dpi SOCOFing prints (ridges ~3 px apart). Images
 from another source are judged by those norms: re-run the calibration when
@@ -30,17 +31,17 @@ from src.quality import metrics
 
 # Median metric values of clean prints (calibration subjects).
 CLEAN_REFERENCE = {
-    "sharpness": 60700.0,   # Laplacian variance
-    "contrast": 0.417,      # RMS contrast
-    "noise_sigma": 27.7,    # SOCOFing prints carry speckle texture of their own
-    "ridge_clarity": 0.725,  # mean orientation coherence
+    "sharpness": 62000.0,   # Laplacian variance
+    "contrast": 0.415,      # RMS contrast
+    "noise_sigma": 28.1,    # SOCOFing prints carry speckle texture of their own
+    "ridge_clarity": 0.720,  # mean orientation coherence
 }
 # Penalty weights (non-negative least squares, see src.quality.calibration).
 WEIGHTS = {
     "sharpness": 0.084,
-    "contrast": 0.170,
-    "noise_sigma": 0.163,
-    "ridge_clarity": 0.444,
+    "contrast": 0.162,
+    "noise_sigma": 0.158,
+    "ridge_clarity": 0.406,
 }
 _EPS = 1e-9
 
