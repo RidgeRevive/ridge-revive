@@ -45,6 +45,16 @@ class RidgeReconstructionTests(unittest.TestCase):
         flat = np.where(self.damage, 128, self.clean).astype(np.uint8)
         np.testing.assert_array_equal(self.restore(image=flat).restored, flat)
 
+    def test_overpainted_constant_cutout_is_excluded(self):
+        flat = np.where(self.damage, 58, self.clean).astype(np.uint8)
+        wide = (self.x >= 36) & (self.x < 92)
+        for level in (Severity.MODERATE, Severity.SEVERE):
+            req = RestorationRequest(flat, DamageType.BLUR, level, wide, self.none)
+            self.assertEqual(describe_restoration(req).method, "flat_gap")
+            result = AdaptiveRestorer().restore(req)
+            np.testing.assert_array_equal(result.restored, flat)
+            np.testing.assert_array_equal(result.matching_mask(), ~wide)
+
     def test_excluded_values_are_never_read_and_marks_stay_in_the_footprint(self):
         excluded = (abs(self.x - 64) <= 1) & (abs(self.y - 64) <= 1)
         first = self.restore(excluded=excluded)

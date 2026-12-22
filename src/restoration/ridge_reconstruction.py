@@ -55,3 +55,18 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     result = request.image.copy()
     result[roi] = np.rint(estimate).astype(np.uint8)
     return result
+
+
+def likely_missing(request: RestorationRequest) -> bool:
+    """Catch a constant cutout even if a hand-drawn mask overlaps its edge."""
+    mask = request.damage_mask
+    if (request.damage_type != DamageType.BLUR or mask is None or mask.all()
+            or request.exclusion_mask.any() or mask.sum() < 64):
+        return False
+    # A blur usually retains tonal variation. Count only exact plateaus
+    # inside the mask, not isolated black/white pixels on a sharp ridge.
+    image = request.image
+    kernel = np.ones((5, 5), np.uint8)
+    flat = cv2.erode(image, kernel) == cv2.dilate(image, kernel)
+    counts = np.bincount(image[mask & flat], minlength=256)
+    return bool(counts.max() >= 0.55 * mask.sum())

@@ -453,6 +453,8 @@ class CommandCenter(QWidget):
             plan = describe_restoration(probe)
         except Exception:
             return "—"
+        if plan.method == "flat_gap":
+            return TEXT["method_flat_gap"]
         if not plan.edits_pixels:
             return TEXT["method_none_clean" if damage == DamageType.CLEAN else "method_none_exclude"]
         method = TEXT.get("method_" + plan.method, plan.method.replace("_", " ").capitalize())

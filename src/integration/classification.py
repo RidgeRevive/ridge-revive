@@ -342,7 +342,9 @@ def describe_restoration(request: RestorationRequest) -> RestorationPlan:
     from src.common.contracts import DamageType, Severity
     from src.restoration.strategy import select_strategy
 
-    from src.restoration.ridge_reconstruction import can_deblur
+    from src.restoration.ridge_reconstruction import can_deblur, likely_missing
+    if likely_missing(request):
+        return RestorationPlan("flat_gap", (), False)
     if can_deblur(request):
         return RestorationPlan("deblur", (), True)
     if (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE

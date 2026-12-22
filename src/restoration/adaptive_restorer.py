@@ -8,7 +8,7 @@ from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, Res
 from src.preprocessing.segmentation import segment_foreground
 from src.restoration.fine_blur import sharpen_fine_blur, use_fine_blur
 from src.restoration.morphology import refine_foreground
-from src.restoration.ridge_reconstruction import can_deblur, deblur
+from src.restoration.ridge_reconstruction import can_deblur, deblur, likely_missing
 from src.restoration.strategy import select_strategy
 
 
@@ -152,6 +152,8 @@ class AdaptiveRestorer:
         if not target.any():
             return unchanged()
 
+        if likely_missing(request):
+            return RestorationResult(request, image, excluded | scope)
         if can_deblur(request):
             return RestorationResult(request, deblur(request), excluded)
 
