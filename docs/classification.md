@@ -61,6 +61,15 @@ matrices to `models/damage_classifier.metrics.json`.
 ## Integration contract
 
 `DamagePrediction.to_request(image)` creates the shared `RestorationRequest`.
-The baseline CNN has no localization head, so scratch and partial-missing
-predictions conservatively exclude the whole image from matching. A future
-localization model may supply aligned boolean masks to retain verified regions.
+`TorchDamageClassifier` accepts an optional localizer whose public boundary is:
+
+```python
+localize(image, damage_type, severity) -> bool_mask | None
+```
+
+The returned mask must be aligned with the original image. `None` means that
+localization is unavailable; an empty mask means that the localizer ran but did
+not find affected pixels. Without a usable mask, scratch and partial-missing
+predictions conservatively exclude the whole image from matching. Other damage
+types retain the safe global-restoration behavior used before localization was
+connected. Clean predictions do not invoke the localizer.

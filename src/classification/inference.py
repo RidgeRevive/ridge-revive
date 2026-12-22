@@ -1,6 +1,7 @@
 """Load a trained classifier and convert its labels to the shared contract."""
 
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -10,10 +11,34 @@ from src.classification.prediction import DamagePrediction
 from src.common.contracts import DamageType, Severity
 
 
-class TorchDamageClassifier:
-    """Inference adapter; localization remains explicitly unavailable."""
+class DamageLocalizer(Protocol):
+    """Localization boundary used by the classifier inference adapter.
 
-    def __init__(self, weights: Path, image_size: int = 128, device: str = "cpu") -> None:
+    Implementations return an aligned boolean damage mask. ``None`` means that
+    localization was unavailable; an empty mask means that localization ran but
+    found no affected pixels. The prediction contract applies the conservative
+    full-exclusion rule to unlocalized scratch and partial-missing predictions.
+    """
+
+    def localize(
+        self,
+        image: np.ndarray,
+        damage_type: DamageType,
+        severity: Severity,
+    ) -> np.ndarray | None:
+        """Return a bool mask aligned with ``image``, or ``None``."""
+
+
+class TorchDamageClassifier:
+    """Inference adapter with an optional damage-localization dependency."""
+
+    def __init__(
+        self,
+        weights: Path,
+        image_size: int = 128,
+        device: str = "cpu",
+        localizer: DamageLocalizer | None = None,
+    ) -> None:
         try:
             import torch
         except ModuleNotFoundError as exc:
@@ -22,9 +47,12 @@ class TorchDamageClassifier:
             raise TypeError("image_size must be an integer")
         if image_size < 16:
             raise ValueError("image_size must be at least 16")
+        if localizer is not None and not callable(getattr(localizer, "localize", None)):
+            raise TypeError("localizer must provide localize(image, damage_type, severity)")
         self._torch = torch
         self._device = torch.device(device)
         self._image_size = image_size
+        self._localizer = localizer
         self._model = DamageClassifierNet().to(self._device)
         payload = torch.load(Path(weights), map_location=self._device, weights_only=True)
         state = payload["model_state"] if isinstance(payload, dict) and "model_state" in payload else payload
@@ -52,4 +80,32 @@ class TorchDamageClassifier:
                 severity_index = int(severity_logits[0, 1:].argmax()) + 1
                 severity = SEVERITY_CLASSES[severity_index]
             confidence = float(damage_probabilities[damage_index])
+        return prediction_with_localizer(
+            image,
+            damage_type,
+            severity,
+            confidence,
+            self._localizer,
+        )
+
+
+def prediction_with_localizer(
+    image: np.ndarray,
+    damage_type: DamageType,
+    severity: Severity,
+    confidence: float,
+    localizer: DamageLocalizer | None,
+) -> DamagePrediction:
+    """Create a prediction and preserve safe fallback when localization fails."""
+    if localizer is None or damage_type == DamageType.CLEAN:
         return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+    damage_mask = localizer.localize(image, damage_type, severity)
+    if damage_mask is None:
+        return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+    return DamagePrediction(
+        damage_type,
+        severity,
+        damage_mask,
+        np.zeros(image.shape, dtype=np.bool_),
+        confidence,
+    )
