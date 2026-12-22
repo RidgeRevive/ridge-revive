@@ -152,6 +152,36 @@ class WorkflowTests(unittest.TestCase):
         self.page._prepare_request()
         self.assertTrue(self.controls.restore_button.isEnabled())
 
+    def test_prepared_blur_uses_paired_mask_and_reports_actual_method(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QPushButton, QDialog
+        image = cv2.GaussianBlur(ridges(), (0, 0), 1.5)
+        mask = np.zeros_like(image)
+        mask[40:80, 30:70] = 255
+        source = self.folder / "images" / "sample__blur__moderate.png"
+        paired = self.folder / "masks" / "sample__blur__moderate__damage.png"
+        for path, pixels in ((source, image), (paired, mask)):
+            path.parent.mkdir()
+            path.write_bytes(cv2.imencode(".png", pixels)[1].tobytes())
+        self.assertTrue(self.page.viewport_panel.load_image(source))
+        self.assertTrue(self.wait(lambda: self.viewport.image_loaded))
+
+        def accept(dialog):
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            buttons["Verify whole image"].click()
+            buttons["Load dataset mask + Blur · Moderate"].click()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(MaskEditorDialog, "exec", accept):
+            self.page.edit_mask()
+        request = self.controls.prepared_request
+        self.assertEqual(request.damage_type, DamageType.BLUR)
+        self.assertEqual(request.severity, Severity.MODERATE)
+        np.testing.assert_array_equal(request.damage_mask, mask != 0)
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        self.assertIn("Local Gaussian deblur · 1,600", self.window.restoration_page.method.text())
+
     def test_export_waits_for_a_real_result(self):
         self.viewport.set_image(ridges())
         self.app.processEvents()

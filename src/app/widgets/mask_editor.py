@@ -129,6 +129,7 @@ class MaskEditorDialog(QDialog):
                  damage_mask: np.ndarray | None, *, damage_needed: bool,
                  source_path: Path | None = None, damage_tools: bool = True, title: str | None = None, parent=None):
         super().__init__(parent)
+        self.dataset_blur = None
         self.setWindowTitle(title or TEXT["mask_editor_title"])
         self.setModal(True)
         self.resize(980, 760)
@@ -144,9 +145,11 @@ class MaskEditorDialog(QDialog):
         if damage_tools and source_path and source_path.parent.name == "images":
             mask_path = source_path.parent.parent / "masks" / (source_path.stem + "__damage.png")
             if mask_path.is_file():
-                load = action("Load dataset mask")
+                level = next((v for v in ("mild", "moderate", "severe")
+                              if source_path.stem.endswith("__blur__" + v)), None)
+                load = action(f"Load dataset mask + Blur · {level.title()}" if level else "Load dataset mask")
                 load.setToolTip("Replace the red layer with the paired damage mask. Verification stays unchanged.")
-                load.clicked.connect(lambda: self.load_dataset_mask(mask_path, load))
+                load.clicked.connect(lambda: self.load_dataset_mask(mask_path, load, level))
                 column.addWidget(load)
 
         tools = QHBoxLayout()
@@ -196,7 +199,7 @@ class MaskEditorDialog(QDialog):
         self.canvas.changed.connect(self._update_summary)
         self._update_summary()
 
-    def load_dataset_mask(self, path, button):
+    def load_dataset_mask(self, path, button, level=None):
         """Only import a same-size binary PNG into the editable damage layer."""
         try:
             if path.stat().st_size > 2_000_000:
@@ -217,7 +220,8 @@ class MaskEditorDialog(QDialog):
         self.canvas._rebuild_overlay()
         self.canvas.update()
         self.canvas.changed.emit()
-        button.setText("Dataset mask loaded · reload")
+        self.dataset_blur = level
+        button.setText(f"Mask loaded · Blur · {level.title()} · reload" if level else "Dataset mask loaded · reload")
 
     def _update_summary(self) -> None:
         total = self.canvas.verified.size

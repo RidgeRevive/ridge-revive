@@ -39,13 +39,20 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     if np.ptp(observed[active]) < 3:
         return request.image
 
+    # Recover the actual quantized uint8 kernel used by the dataset generator.
+    # Small coefficient differences matter when inverting strong attenuation.
+    impulse = np.zeros((1, 2 * radius + 3), np.uint8)
+    impulse[0, radius + 1] = 255
+    kernel = cv2.GaussianBlur(impulse, (0, 0), sigma)[0].astype(np.float32)
+    kernel /= kernel.sum()
+
     def blur(a):
-        return cv2.GaussianBlur(a, (2 * radius + 1,) * 2, sigma)
+        return cv2.sepFilter2D(a, -1, kernel, kernel)
 
     estimate = observed.copy()
     trial = estimate.copy()
     # Early stopping limits amplification of quantization and mask errors.
-    steps = 600 if request.severity == Severity.MODERATE else 240
+    steps = 600 if request.severity == Severity.MODERATE else 650
     if active.size > 65536:
         steps = 64
     for i in range(steps):

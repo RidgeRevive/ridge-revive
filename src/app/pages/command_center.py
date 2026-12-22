@@ -534,6 +534,11 @@ class CommandCenter(QWidget):
                                   parent=self.window())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.dataset_blur and dialog.damage_mask is not None:
+            self.controls.set_mode(MODE_MANUAL)
+            self.controls.damage.setCurrentIndex(self.controls.damage.findData(DamageType.BLUR))
+            level = Severity(dialog.dataset_blur)
+            self.controls.severity.setCurrentIndex(self.controls.severity.findData(level))
         self.apply_masks(dialog.exclusion_mask, dialog.damage_mask)
 
     def apply_masks(self, exclusion_mask: np.ndarray, damage_mask: np.ndarray | None) -> None:
