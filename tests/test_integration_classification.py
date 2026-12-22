@@ -221,6 +221,23 @@ class HandoffTests(unittest.TestCase):
         self.assertIsNone(result.eligibility_mask)
         self.assertIn(result.localization_status.message, result.warnings)
 
+    def test_needs_review_blocks_matching_until_a_person_decides(self):
+        prediction = DamagePrediction.unlocalized(self.image.shape, DamageType.SCRATCH, Severity.MILD, .55,
+                                                  needs_review=True)
+        verification = np.zeros(self.image.shape, bool)
+        request = request_from_prediction(self.image, prediction, verification_exclusion=verification)
+        self.assertTrue(request.exclusion_mask.all())
+        result = self.pipeline.run(request, classification_source=ClassificationSource.AUTOMATIC,
+                                   prediction=prediction, matching=True)
+        self.assertEqual(result.matching_status.state, Availability.UNAVAILABLE)
+        self.assertIn("review", result.matching_status.message)
+        self.assertIn(result.matching_status.message, result.warnings)
+        # Once the user picks labels, the manual request is matched on its own masks.
+        reviewed = RestorationRequest(self.image, DamageType.NOISE, Severity.MILD, None, verification)
+        manual = self.pipeline.run(reviewed, prediction=prediction, matching=True)
+        self.assertEqual(manual.classification_source, ClassificationSource.MANUAL)
+        self.assertEqual(manual.matching_status.state, Availability.AVAILABLE)
+
     def test_automatic_provenance_requires_its_real_prediction(self):
         prediction = DamagePrediction.unlocalized(self.image.shape, DamageType.NOISE, Severity.MILD, .6)
         verification = np.zeros(self.image.shape, bool)

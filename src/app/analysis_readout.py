@@ -18,7 +18,8 @@ def label_summary(result: IntegrationResult) -> str:
     names = dict(damage=DAMAGE_LABELS[request.damage_type.value], severity=SEVERITY_LABELS[request.severity.value])
     prediction = getattr(result, "prediction", None)
     if result.classification_source == ClassificationSource.AUTOMATIC and prediction is not None:
-        return TEXT["labels_automatic"].format(confidence=f"{prediction.confidence:.0%}", **names)
+        text = TEXT["labels_automatic"].format(confidence=f"{prediction.confidence:.0%}", **names)
+        return text + TEXT["labels_needs_review"] if getattr(prediction, "needs_review", False) else text
     if prediction is not None:
         return TEXT["labels_overridden"].format(**names)
     if result.classification_source == ClassificationSource.EXTERNAL:

@@ -265,6 +265,8 @@ TEXT = MappingProxyType({
     "detection_running": "AI damage detection is running…",
     "detection_waiting": "Open an image; AI damage detection runs automatically.",
     "detection_ai": "Automatic result from the AI classifier.",
+    "detection_needs_review": "Needs review: the AI could not decide this label confidently, so the whole image stays excluded. Check it and choose the label in Manual Selection.",
+    "labels_needs_review": " · needs review",
     "detection_overridden": "Changed by user. AI predicted {damage} · {severity}; your manual choice will be used.",
     "detection_switch_manual": "Switch to Manual Selection to continue.",
     "detection_manual_value": "— (manual)",

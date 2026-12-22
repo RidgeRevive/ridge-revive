@@ -41,6 +41,10 @@ else:
   `failed` or `not_loaded`. Localized masks arrive through the prediction's
   `damage_mask`/`exclusion_mask` and are not re-thresholded here.
   Checkpoints stay local (`/models/*` and `*.pt` are git-ignored).
+- A prediction with `needs_review=True` (Person 2's confidence gate) keeps the
+  whole image excluded; an automatic run reports matching as blocked until the
+  user reviews it, and the app shows a "Needs review" warning. Labels chosen
+  in Manual Selection run as a normal manual request.
 - The model is constructed on first use and cached; a load failure is cached
   too (`reload()` retries). Calls are serialized with a lock, so one service
   can be shared by sequential workers. Construct it on the GUI thread and call

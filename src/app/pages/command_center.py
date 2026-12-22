@@ -512,7 +512,10 @@ class CommandCenter(QWidget):
                           severity=SEVERITY_LABELS[prediction.severity.value],
                           confidence=f"{prediction.confidence:.0%}",
                           localization=self._localization_text(prediction.damage_type, prediction.damage_mask))
-            controls.set_detection(values, TEXT["detection_ai"])
+            if getattr(prediction, "needs_review", False):
+                controls.set_detection(values, TEXT["detection_needs_review"], warning=True)
+            else:
+                controls.set_detection(values, TEXT["detection_ai"])
 
     def edit_mask(self) -> None:
         viewport = self.viewport_panel.viewport

@@ -138,11 +138,17 @@ def _classification_status(
                        "Automatic classification was not used; external labels were supplied.")
 
 
-def _matching_status(request: RestorationRequest, eligible: Mask | None, requested: bool) -> StageStatus:
+def _matching_status(request: RestorationRequest, eligible: Mask | None, requested: bool,
+                     needs_review: bool = False) -> StageStatus:
     """Matching readiness of this result; matching itself runs against a reference later."""
     if not requested:
         return StageStatus(Availability.UNAVAILABLE,
                            "Fingerprint matching was not requested for this run.")
+    if needs_review:
+        # Person 2's confidence gate could not decide the label; a person must.
+        return StageStatus(Availability.UNAVAILABLE,
+                           "Matching is blocked: the classifier could not decide this label, so the "
+                           "whole image stays excluded until you review it in Manual Selection.")
     if eligible is None:
         if (request.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
                 and (request.damage_mask is None or not request.damage_mask.any())):
@@ -336,7 +342,9 @@ class IntegrationPipeline:
                 "eligibility", "Eligibility calculation failed or contradicted the exclusion mask.",
             ) from exc
 
-        matching_status = _matching_status(request, eligible, matching)
+        needs_review = (classification_source == ClassificationSource.AUTOMATIC
+                        and bool(getattr(prediction, "needs_review", False)))
+        matching_status = _matching_status(request, eligible, matching, needs_review)
         # Only absences are warnings; an available stage's message is informational.
         warnings = [status.message for status in (classification_status, matching_status, localization)
                     if status.message and status.state in (Availability.UNAVAILABLE, Availability.FAILED)]

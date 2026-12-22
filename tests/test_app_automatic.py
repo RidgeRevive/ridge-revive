@@ -256,6 +256,16 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.assertTrue(self.controls.prepared_request.exclusion_mask.all())
         self.assertFalse(self.controls.restore_button.isEnabled())
 
+    def test_needs_review_prediction_is_flagged_and_manual_selection_clears_it(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.SCRATCH, Severity.MILD,
+                                                             .55, needs_review=True))
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(), TEXT["detection_needs_review"])
+        self.assertEqual(self.detection("damage"), DAMAGE_LABELS[DamageType.SCRATCH.value])
+        self.controls.set_mode(MODE_MANUAL)
+        self.app.processEvents()
+        self.assertNotEqual(self.controls.detection_status.text(), TEXT["detection_needs_review"])
+
     def test_localized_damage_is_shown_separately_from_exclusions(self):
         def localized(image):
             damage = np.zeros(image.shape, bool)
