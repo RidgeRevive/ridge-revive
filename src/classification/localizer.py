@@ -70,6 +70,19 @@ class TorchDamageLocalizer:
         self._unsafe = float(data.get("unsafe_exclusion_threshold", 0.10))
         if not 0 < self._unsafe <= self._threshold < 1:
             raise ValueError("Invalid localization thresholds")
+        overrides = data.get("localization_thresholds", {})
+        if not isinstance(overrides, dict) or set(overrides).difference(CHANNELS):
+            raise ValueError("Invalid localization_thresholds")
+        self._cutoffs = {}
+        for name in CHANNELS:
+            kind = DamageType(name)
+            default = self._unsafe if kind in UNSAFE else self._threshold
+            value = overrides.get(name, default)
+            if not isinstance(value, (int, float)) or not 0 < value < 1:
+                raise ValueError(f"Invalid threshold for {name}")
+            if kind in UNSAFE and value > self._unsafe:
+                raise ValueError(f"Cannot relax unsafe exclusion for {name}")
+            self._cutoffs[kind] = value
         state = data.get("model_state", data.get("model_state_dict", data.get("state_dict", data)))
         self._model = build_localizer().to(self._device)
         self._model.load_state_dict(state, strict=True)
@@ -111,8 +124,8 @@ class TorchDamageLocalizer:
             return cv2.resize(channel, (w, h), interpolation=cv2.INTER_LINEAR)
 
         primary = aligned(damage_type)
-        damage = primary >= (self._unsafe if damage_type in UNSAFE else self._threshold)
+        damage = primary >= self._cutoffs[damage_type]
         excluded = np.zeros(image.shape, dtype=bool)
         for kind in UNSAFE:
-            excluded |= damage if kind == damage_type else aligned(kind) >= self._unsafe
+            excluded |= damage if kind == damage_type else aligned(kind) >= self._cutoffs[kind]
         return damage, excluded
