@@ -61,15 +61,25 @@ matrices to `models/damage_classifier.metrics.json`.
 ## Integration contract
 
 `DamagePrediction.to_request(image)` creates the shared `RestorationRequest`.
-The baseline CNN has no localization head, so scratch and partial-missing
-predictions conservatively exclude the whole image from matching. A future
-localization model may supply aligned boolean masks to retain verified regions.
+`TorchDamageClassifier` accepts an optional localizer whose public boundary is:
+
+```python
+localize(image, damage_type, severity) -> bool_mask | None
+```
+
+The returned mask must be aligned with the original image. `None` means that
+localization is unavailable; an empty mask means that the localizer ran but did
+not find affected pixels. Without a usable mask, scratch and partial-missing
+predictions conservatively exclude the whole image from matching. Other damage
+types retain the safe global-restoration behavior used before localization was
+connected. Clean predictions do not invoke the localizer.
 
 ### Confidence gate for unsafe labels
 
-Because a scratch or partial-missing prediction excludes the whole image,
-`TorchDamageClassifier` only reports such a label automatically when its
-softmax probability is at least `unsafe_confidence` (default `0.7`). Below
+Without a usable localizer mask, a scratch or partial-missing prediction
+excludes the whole image, so `TorchDamageClassifier` only reports such a
+label automatically when its softmax probability is at least
+`unsafe_confidence` (default `0.7`). The gate runs before localization. Below
 that, `choose_damage` applies a fallback:
 
 * the most probable *damage* label among blur, noise and low contrast is
@@ -77,7 +87,8 @@ that, `choose_damage` applies a fallback:
 * a low-confidence prediction is never turned into `clean`: if `clean` would
   be the most probable remaining label, the unsafe label is kept (the whole
   image stays excluded) and `needs_review` is set on the `DamagePrediction`,
-  so a person decides. `needs_review` always blocks matching.
+  so a person decides. `needs_review` always blocks matching, and the
+  localizer is not called for such a prediction.
 
 Pass `unsafe_confidence=None` for the plain argmax.
 
@@ -89,9 +100,9 @@ were swept and the value with the highest validation damage accuracy was kept
 `scripts/check_confidence_gate.py` repeats the selection and all numbers
 below with the real checkpoint.
 
-Results on the test subjects (600 damaged probes; end to end means
-prediction -> unlocalized request -> AdaptiveRestorer -> logistic matcher,
-Person 4's protocol):
+Results on the test subjects without a localizer (600 damaged probes; end to
+end means prediction -> unlocalized request -> AdaptiveRestorer -> logistic
+matcher, Person 4's protocol):
 
 | Rule | Damage accuracy | Probes that cannot be matched | Genuine rejection (incl. unmatched) | False accepts |
 |---|---|---|---|---|
@@ -107,3 +118,7 @@ none of them caused a false accept. Most remaining unmatched probes are real
 scratch and partial-missing images, which the gate keeps excluded:
 localization (or a user-painted mask in the app's mask editor) is the
 remaining fix.
+
+Re-run `scripts/check_confidence_gate.py` once a real localizer is connected:
+with localized masks an unsafe label costs only its own region, so a lower
+threshold may then be preferable.

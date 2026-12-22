@@ -1,6 +1,7 @@
 """Load a trained classifier and convert its labels to the shared contract."""
 
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -22,15 +23,15 @@ def choose_damage(probabilities: np.ndarray,
                   unsafe_confidence: float | None) -> tuple[int, bool]:
     """``(label index, needs_review)`` from softmax damage probabilities.
 
-    An unsafe label (scratch, partial missing) excludes the whole image
-    because the model cannot localize it. If such a label wins with less than
+    An unsafe label (scratch, partial missing) excludes the whole image when it
+    cannot be localized. If such a label wins with less than
     ``unsafe_confidence``:
 
     * the most probable safe *damage* label (blur, noise, low contrast) is
       reported instead;
     * if the most probable safe label would be ``clean``, the image is never
-      passed as clean: the unsafe label is kept (whole image excluded) and
-      ``needs_review`` is set, so a person decides.
+      passed as clean: the unsafe label is kept and ``needs_review`` is set,
+      so a person decides (the whole image stays excluded).
 
     ``None`` keeps the plain argmax.
     """
@@ -50,15 +51,39 @@ def choose_damage(probabilities: np.ndarray,
     return safe[0], False
 
 
-class TorchDamageClassifier:
-    """Inference adapter; localization remains explicitly unavailable.
+class DamageLocalizer(Protocol):
+    """Localization boundary used by the classifier inference adapter.
 
-    ``unsafe_confidence`` gates scratch and partial-missing predictions (see
-    ``choose_damage``); pass ``None`` for the plain argmax.
+    Implementations return an aligned boolean damage mask. ``None`` means that
+    localization was unavailable; an empty mask means that localization ran but
+    found no affected pixels. The prediction contract applies the conservative
+    full-exclusion rule to unlocalized scratch and partial-missing predictions.
     """
 
-    def __init__(self, weights: Path, image_size: int = 128, device: str = "cpu",
-                 unsafe_confidence: float | None = DEFAULT_UNSAFE_CONFIDENCE) -> None:
+    def localize(
+        self,
+        image: np.ndarray,
+        damage_type: DamageType,
+        severity: Severity,
+    ) -> np.ndarray | None:
+        """Return a bool mask aligned with ``image``, or ``None``."""
+
+
+class TorchDamageClassifier:
+    """Inference adapter with an optional damage-localization dependency.
+
+    ``unsafe_confidence`` gates scratch and partial-missing labels before
+    localization (see ``choose_damage``); pass ``None`` for the plain argmax.
+    """
+
+    def __init__(
+        self,
+        weights: Path,
+        image_size: int = 128,
+        device: str = "cpu",
+        localizer: DamageLocalizer | None = None,
+        unsafe_confidence: float | None = DEFAULT_UNSAFE_CONFIDENCE,
+    ) -> None:
         if unsafe_confidence is not None and not 0.0 <= unsafe_confidence <= 1.0:
             raise ValueError("unsafe_confidence must lie in [0, 1]")
         self._unsafe_confidence = unsafe_confidence
@@ -70,9 +95,12 @@ class TorchDamageClassifier:
             raise TypeError("image_size must be an integer")
         if image_size < 16:
             raise ValueError("image_size must be at least 16")
+        if localizer is not None and not callable(getattr(localizer, "localize", None)):
+            raise TypeError("localizer must provide localize(image, damage_type, severity)")
         self._torch = torch
         self._device = torch.device(device)
         self._image_size = image_size
+        self._localizer = localizer
         self._model = DamageClassifierNet().to(self._device)
         payload = torch.load(Path(weights), map_location=self._device, weights_only=True)
         state = payload["model_state"] if isinstance(payload, dict) and "model_state" in payload else payload
@@ -101,5 +129,41 @@ class TorchDamageClassifier:
                 severity_index = int(severity_logits[0, 1:].argmax()) + 1
                 severity = SEVERITY_CLASSES[severity_index]
             confidence = float(damage_probabilities[damage_index])
+        return prediction_with_localizer(
+            image,
+            damage_type,
+            severity,
+            confidence,
+            self._localizer,
+            needs_review,
+        )
+
+
+def prediction_with_localizer(
+    image: np.ndarray,
+    damage_type: DamageType,
+    severity: Severity,
+    confidence: float,
+    localizer: DamageLocalizer | None,
+    needs_review: bool = False,
+) -> DamagePrediction:
+    """Create a prediction and preserve safe fallback when localization fails.
+
+    A prediction that needs review is never localized: the whole image stays
+    excluded until a person decides.
+    """
+    if needs_review:
         return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence,
-                                            needs_review)
+                                            needs_review=True)
+    if localizer is None or damage_type == DamageType.CLEAN:
+        return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+    damage_mask = localizer.localize(image, damage_type, severity)
+    if damage_mask is None:
+        return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
+    return DamagePrediction(
+        damage_type,
+        severity,
+        damage_mask,
+        np.zeros(image.shape, dtype=np.bool_),
+        confidence,
+    )

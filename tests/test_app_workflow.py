@@ -316,6 +316,62 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(matching.running)
         self.assertEqual(matching.status.text(), TEXT["matching_need_result"])
 
+    def test_ml_matching_without_a_model_warns_instead_of_failing(self):
+        from src.app.pages.matching_page import CLASSICAL, ML
+        matching = self.window.matching_page
+        matching.model_path = self.folder/"absent"/"logistic.json"
+        self.restore(impression(finger(0), 0, 0, (5, 4), noise=40), Severity.MODERATE)
+        matching.set_reference(finger(0))
+        matching.set_reference_exclusion(np.zeros(finger(0).shape, bool))
+        matching.set_algorithm(ML)
+        self.assertEqual(matching.algorithm, ML)
+        self.assertEqual(matching.status.text(), TEXT["matching_model_missing"])
+        self.assertFalse(matching.start_match())
+        self.assertFalse(matching.running)
+        self.assertIsNone(matching.outcome)
+        # A corrupt file is reported, not raised.
+        matching.model_path = self.folder/"broken.json"
+        matching.model_path.write_text("{", encoding="utf-8")
+        self.assertFalse(matching.start_match())
+        self.assertIn("JSONDecodeError", matching.status.text())
+        # Classical matching keeps working.
+        matching.set_algorithm(CLASSICAL)
+        self.assertEqual(matching.status.text(), TEXT["matching_ready"])
+        self.assertTrue(matching.start_match())
+        self.assertTrue(self.wait(lambda: not matching.running))
+        self.assertIsNone(matching.outcome.model)
+        self.assertEqual(matching.cells["decision"][1].text(), "—")
+
+    def test_ml_matching_scores_both_sides_and_shows_decisions(self):
+        from src.app.pages.matching_page import ML
+        from src.matching import MLMatcher
+        matching = self.window.matching_page
+        # A local stand-in for models/logistic.json: more overlap, higher score.
+        matching.model_path = self.folder/"logistic.json"
+        MLMatcher((8.0, 0.5, 0.0, 0.0, 0.0, 0.0), -2.0, 50.0).save(matching.model_path)
+        self.restore(impression(finger(0), 0, 0, (5, 4), noise=40), Severity.MODERATE)
+        matching.set_reference(finger(0))
+        matching.set_reference_exclusion(np.zeros(finger(0).shape, bool))
+        matching.set_algorithm(ML)
+        self.assertTrue(matching.start_match())
+        self.assertFalse(matching.algorithm_combo.isEnabled())
+        self.assertTrue(self.wait(lambda: not matching.running))
+        outcome = matching.outcome
+        self.assertIsInstance(outcome.model, MLMatcher)
+        comparison = outcome.comparison
+        for col, stage in enumerate((comparison.before, comparison.after)):
+            decision = outcome.model.accepts(stage.match)
+            expected = ("matching_decision_insufficient" if decision is None
+                        else "matching_decision_match" if decision else "matching_decision_no_match")
+            self.assertEqual(matching.cells["decision"][col].text(), TEXT[expected])
+            if stage.match.similarity is not None:
+                self.assertEqual(matching.cells["score"][col].text(), f"{stage.match.similarity:.1f}")
+        self.assertEqual(matching.note.text(), TEXT["matching_help_ml"])
+        # Switching algorithm retires the ML result.
+        matching.set_algorithm("classical")
+        self.assertIsNone(matching.outcome)
+        self.assertEqual(matching.cells["decision"][1].text(), "—")
+
     def test_quality_notes_point_to_the_matching_page(self):
         self.restore(ridges())
         notes = self.window.quality_page.notes.text()
@@ -341,6 +397,17 @@ class MatchingImpostorTests(unittest.TestCase):
         skipped = compare_matching(restored, reference_result(other, np.ones(other.shape, bool)))
         self.assertTrue(skipped.after.match.skipped)
         self.assertIsNone(skipped.after.match.similarity)
+
+    def test_ml_decision_text_covers_every_outcome(self):
+        from src.app.pages.matching_page import ml_decision
+        from src.matching import MLMatcher, MatchResult
+        model = MLMatcher((0.0,)*6, 0.0, 50.0)
+        skipped = MatchResult(None, (), None, skip_reason="unverified")
+        self.assertEqual(ml_decision(model, skipped), "matching_decision_insufficient")
+        self.assertEqual(ml_decision(model, MatchResult(60.0, (), None)), "matching_decision_match")
+        self.assertEqual(ml_decision(model, MatchResult(40.0, (), None)), "matching_decision_no_match")
+        scoring_only = MLMatcher((0.0,)*6, 0.0)
+        self.assertEqual(ml_decision(scoring_only, MatchResult(40.0, (), None)), "matching_decision_no_threshold")
 
 
 if __name__ == "__main__":

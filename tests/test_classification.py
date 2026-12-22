@@ -17,7 +17,7 @@ from src.classification import (
     write_manifest,
 )
 from src.classification.inference import (DEFAULT_UNSAFE_CONFIDENCE, UNSAFE_LABELS,
-                                         choose_damage)
+                                         choose_damage, prediction_with_localizer)
 from src.classification.model import DAMAGE_CLASSES
 from src.classification.prepare import prepare_dataset, subject_from_name
 from src.common.contracts import DamageType as D, Severity as S
@@ -228,6 +228,22 @@ class ConfidenceGateTests(unittest.TestCase):
         self.assertFalse(DamagePrediction.unlocalized(shape, D.NOISE, S.MILD, 0.6).needs_review)
         with self.assertRaises(TypeError):
             DamagePrediction(D.NOISE, S.MILD, None, np.zeros(shape, bool), 0.4, "yes")
+
+    def test_review_prediction_is_not_localized(self):
+        class Localizer:
+            calls = 0
+
+            def localize(self, image, damage_type, severity):
+                Localizer.calls += 1
+                return np.zeros(image.shape, bool)
+
+        image = np.zeros((8, 10), np.uint8)
+        review = prediction_with_localizer(image, D.SCRATCH, S.MILD, 0.45, Localizer(), True)
+        self.assertEqual(Localizer.calls, 0)
+        self.assertTrue(review.needs_review and review.exclusion_mask.all())
+        localized = prediction_with_localizer(image, D.SCRATCH, S.MILD, 0.9, Localizer())
+        self.assertEqual(Localizer.calls, 1)
+        self.assertFalse(localized.needs_review)
 
 
 if __name__ == "__main__":

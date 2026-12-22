@@ -9,6 +9,18 @@ Use Python 3.11 from the repository root. Install with
 Use headless OpenCV for processing and PySide6 for windows. Training dependencies
 will be managed separately. Keep datasets and weights local in data/ and models/.
 
+Launch the desktop application from the repository root with:
+
+```bash
+python -m src.app
+```
+
+The application currently supports manual damage labels. Automatic damage
+classification requires the optional PyTorch dependencies and a locally trained
+`models/damage_classifier.pt` checkpoint. Follow the dataset, training and
+inference workflow in [docs/classification.md](docs/classification.md); datasets
+and model weights must not be committed to the repository.
+
 | Owner | Packages under src/ |
 | --- | --- |
 | 1 | app, integration |
@@ -17,8 +29,9 @@ will be managed separately. Keep datasets and weights local in data/ and models/
 | 4 | features, matching |
 | 5 | quality, visualization |
 
-Import shared types from `src.common.contracts`. The UI entry point and algorithms
-are pending. Implement Restorer.restore(request) in src/restoration.
+Import shared types from `src.common.contracts`. The desktop entry point is
+`python -m src.app`, and the integration pipeline connects restoration, quality,
+feature extraction and matching while preserving the shared mask contracts.
 
 - Pass nonempty grayscale uint8 (H, W), 0–255. Convert color before calling.
   Keep coordinates unchanged. Copy read-only inputs before in-place operations.
