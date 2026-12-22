@@ -1,5 +1,6 @@
 """Load a trained classifier and convert its labels to the shared contract."""
 
+import logging
 from pathlib import Path
 from typing import Protocol
 
@@ -99,7 +100,12 @@ def prediction_with_localizer(
     """Create a prediction and preserve safe fallback when localization fails."""
     if localizer is None or damage_type == DamageType.CLEAN:
         return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
-    damage_mask = localizer.localize(image, damage_type, severity)
+    try:
+        damage_mask = localizer.localize(image, damage_type, severity)
+    except Exception:
+        # Optional backend failures must not erase the classifier's prediction.
+        logging.getLogger(__name__).warning("Damage localization failed", exc_info=True)
+        damage_mask = None
     if damage_mask is None:
         return DamagePrediction.unlocalized(image.shape, damage_type, severity, confidence)
     return DamagePrediction(
