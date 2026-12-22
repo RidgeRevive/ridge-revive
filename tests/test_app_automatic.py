@@ -289,7 +289,9 @@ class AutomaticWorkflowTests(unittest.TestCase):
         page.show_view("damage")
         self.assertTrue(page.damage_view.has_image)
         self.assertEqual(page.damage_view.caption, TEXT["restoration_damage_caption"])
-        self.assertIn("damage localization", page.legend.text())
+        # With the visualization module the legend describes its damage heatmap.
+        self.assertIn(page.legend.text(), (TEXT["restoration_legend_damage"],
+                                           TEXT["restoration_legend_damage_heatmap"]))
         page.show_view("quality")
         self.assertIn("not AI damage detection", page.legend.text())
         for view in ("original", "exclusions", "restored", "compare", "difference"):
