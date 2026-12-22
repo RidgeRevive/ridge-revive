@@ -537,13 +537,18 @@ class CommandCenter(QWidget):
         """Store the user's verification (and optional damage) mask for the current image.
 
         In Automatic Detection an unchanged AI damage mask stays an AI result;
-        a different one is a user change and is reported as such.
+        a different one is a user change and is reported as such. An empty
+        damage mask counts as none painted.
         """
         viewport = self.viewport_panel.viewport
         for mask in (exclusion_mask, damage_mask):
             if mask is not None and (not isinstance(mask, np.ndarray) or mask.dtype != np.bool_
                                      or mask.shape != viewport.original_image.shape):
                 raise ValueError("Masks must be boolean arrays aligned with the current image")
+        if damage_mask is not None and not damage_mask.any():
+            # The editor always returns a damage layer; an unpainted one means
+            # "no damage painted", never "erase the AI's localized damage".
+            damage_mask = None
         prediction = self.prediction if self.controls.mode == MODE_AUTOMATIC else None
         if prediction is not None and damage_mask is not None and prediction.damage_mask is not None \
                 and np.array_equal(damage_mask, prediction.damage_mask):

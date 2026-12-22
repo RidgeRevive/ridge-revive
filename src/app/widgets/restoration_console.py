@@ -197,7 +197,7 @@ class RestorationControls(Card):
         outer.addLayout(self._field_grid)
         notes = QHBoxLayout()
         notes.setSpacing(SPACE.lg)
-        self.note = label("", size=TYPE.caption, role="secondary")
+        self.note = label("", size=TYPE.caption, bold=True)
         self.note.setWordWrap(True)
         notes.addWidget(self.note, 1)
         self.summary = label(TEXT["focus_summary_pending"], size=TYPE.caption, bold=True)
@@ -428,12 +428,32 @@ class RestorationControls(Card):
         self.restore_button.setText(restore_text)
         self.restore_button.setAccessibleName(restore_text)
         self.restore_button.setToolTip(TEXT[reason])
-        self.note.setText(TEXT[reason])
+        self.note.setText(TEXT[self._guide_key(reason, source, verified)])
+        # The next action stands out: Edit mask until a region is verified.
+        mask_next = source and not verified and not self._busy
+        if self.mask_button.property("primary") != mask_next:
+            self.mask_button.setProperty("primary", mask_next)
+            self.mask_button.style().unpolish(self.mask_button)
+            self.mask_button.style().polish(self.mask_button)
         self.restore_button.setAccessibleDescription(TEXT[reason])
         self.mask_button.setAccessibleDescription(TEXT[mask_reason])
         for button in (*self.damage_buttons.values(), self.mask_button, self.restore_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor if button.isEnabled()
                              else Qt.CursorShape.ArrowCursor)
+
+    def _guide_key(self, reason: str, source: bool, verified: int) -> str:
+        """The next step for the user, in order: open, verify, label, restore."""
+        if self._busy or self._restoration_handler is None:
+            return reason
+        if not source:
+            return "guide_open"
+        if not verified:
+            return "guide_mask"
+        if reason != "console_ready":
+            return "guide_detect" if self._mode == MODE_AUTOMATIC else reason
+        if self._mode == MODE_MANUAL and self.damage.currentData() == DamageType.CLEAN:
+            return "guide_labels"
+        return "guide_ready"
 
     def _edit_mask(self) -> None:
         if self.mask_button.isEnabled() and self._mask_editor is not None:

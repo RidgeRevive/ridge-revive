@@ -339,8 +339,12 @@ class RestorationPlan:
 
 def describe_restoration(request: RestorationRequest) -> RestorationPlan:
     """Ask the restoration module which policy it would run; implement none here."""
+    from src.common.contracts import DamageType, Severity
     from src.restoration.strategy import select_strategy
 
+    if request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE:
+        # AdaptiveRestorer regrows severe localized blur from the verified context.
+        return RestorationPlan("ridge_reconstruction", (), True)
     policy = select_strategy(request)
     if policy is None:
         return RestorationPlan("none", (), False)

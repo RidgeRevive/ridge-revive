@@ -256,6 +256,21 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.assertTrue(self.controls.prepared_request.exclusion_mask.all())
         self.assertFalse(self.controls.restore_button.isEnabled())
 
+    def test_unpainted_damage_layer_keeps_the_ai_localization(self):
+        def localized(image):
+            damage = np.zeros(image.shape, bool)
+            damage[50:56] = True
+            return DamagePrediction(DamageType.BLUR, Severity.SEVERE, damage,
+                                    np.zeros(image.shape, bool), .9)
+        self.open(localized)
+        self.load(ridges())
+        # Apply mask from the editor with nothing painted red, before and after the AI.
+        empty = np.zeros(self.viewport.original_image.shape, bool)
+        self.page.apply_masks(empty, empty.copy())
+        self.assertFalse(self.page.prediction_overridden)
+        self.assertEqual(self.page.prepared_source, ClassificationSource.AUTOMATIC)
+        self.assertTrue(self.controls.prepared_request.damage_mask[50:56].all())
+
     def test_needs_review_prediction_is_flagged_and_manual_selection_clears_it(self):
         self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.SCRATCH, Severity.MILD,
                                                              .55, needs_review=True))
