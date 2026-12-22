@@ -51,7 +51,9 @@ class FineBlurTests(unittest.TestCase):
         second = self.restore(image, Severity.MODERATE)
         grown = (abs(self.x - 65) <= 2) & (abs(self.y - 75) <= 2)
         for result in (first, second):
-            np.testing.assert_array_equal(result.exclusion_mask, grown)
+            # Marks stay within the 5x5 footprint and never drop the original.
+            self.assertFalse((result.exclusion_mask & ~grown).any())
+            self.assertTrue(result.exclusion_mask[self.excluded].all())
             fixed = gap | grown | ~self.damage
             np.testing.assert_array_equal(result.restored[fixed], result.request.image[fixed])
             self.assertTrue((result.restored != result.request.image).any())

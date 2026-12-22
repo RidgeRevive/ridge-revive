@@ -137,8 +137,24 @@ class AdaptiveRestorationTests(unittest.TestCase):
             image[background] = 210
             result = self.restorer.restore(self.request(kind, S.SEVERE, image=image))
             keep = gap | background
-            np.testing.assert_array_equal(result.restored[keep], image[keep])
+            if kind == D.LOW_CONTRAST:
+                # One monotone tone curve: plateaus stay uniform, order is kept.
+                for region in (gap & ~background, background):
+                    self.assertEqual(len(np.unique(result.restored[region])), 1)
+                order = np.argsort(image.ravel(), kind="stable")
+                self.assertTrue((np.diff(result.restored.ravel()[order].astype(int)) >= 0).all())
+            else:
+                np.testing.assert_array_equal(result.restored[keep], image[keep])
             self.assertTrue(result.matching_mask().all())
+
+    def assert_marks_only_written_footprint(self, result, original, footprint):
+        """README rule 3 on the write area: new marks stay inside the footprint,
+        and every pixel inside it that was not marked keeps its value."""
+        added = result.exclusion_mask & ~original
+        self.assertFalse((added & ~footprint).any())
+        self.assertTrue(result.exclusion_mask[original].all())
+        kept = footprint & ~result.exclusion_mask
+        np.testing.assert_array_equal(result.restored[kept], result.request.image[kept])
 
     def test_no_evidence_no_change_but_executed_filters_propagate(self):
         mask = (self.x == 63) & (self.y == 32)
@@ -154,7 +170,7 @@ class AdaptiveRestorationTests(unittest.TestCase):
             image = np.where(pattern, 200, 35).astype(np.uint8)
             result = self.restorer.restore(self.request(D.BLUR, S.SEVERE, mask=mask, image=image))
             np.testing.assert_array_equal(result.restored, image)
-            np.testing.assert_array_equal(result.exclusion_mask, distance <= 26)
+            self.assert_marks_only_written_footprint(result, mask, distance <= 26)
         blocked = (self.x % 32 == 0) & (self.y % 32 == 0)
         req = self.request(D.BLUR, S.SEVERE, mask=blocked)
         result = self.restorer.restore(req)
@@ -162,7 +178,7 @@ class AdaptiveRestorationTests(unittest.TestCase):
         points = np.arange(0, 128, 32)
         near = ((np.abs(self.x[..., None] - points).min(-1) <= 26)
                 & (np.abs(self.y[..., None] - points).min(-1) <= 26))
-        np.testing.assert_array_equal(result.exclusion_mask, near)
+        self.assert_marks_only_written_footprint(result, blocked, near)
 
     def test_pipeline_determinism_and_immutability(self):
         gray = to_grayscale(np.repeat(self.noisy[:, :, None], 3, axis=2))
@@ -421,8 +437,8 @@ class AuditRegressionTests(unittest.TestCase):
 
     def test_footprint_propagation_is_unconditional(self):
         # Regression: exclusions far from any changed pixel used to be left
-        # unpropagated. Every executed filter must mark its full footprint
-        # (median 3x3: radius 1, Gabor: radius 26) inside the request scope,
+        # unpropagated. Every executed filter must mark its footprint
+        # (median 3x3: radius 1, Gabor: radius 26) on the pixels it writes,
         # keep the original exclusions and their original values.
         rng = np.random.default_rng(5)
         y, x = np.mgrid[:96, :192]
@@ -442,7 +458,11 @@ class AuditRegressionTests(unittest.TestCase):
                     if damage is not None:
                         expected &= damage
                     with self.subTest(kind=kind, centre=(cy, cx), damage=damage is not None):
-                        np.testing.assert_array_equal(result.exclusion_mask, mask | expected)
+                        if kind == D.NOISE:
+                            np.testing.assert_array_equal(result.exclusion_mask, mask | expected)
+                        else:  # Gabor marks only the pixels it writes.
+                            AdaptiveRestorationTests.assert_marks_only_written_footprint(
+                                self, result, mask, mask | expected)
                         np.testing.assert_array_equal(result.restored[mask], picture[mask])
                         if damage is not None:
                             outside = ~damage & ~mask

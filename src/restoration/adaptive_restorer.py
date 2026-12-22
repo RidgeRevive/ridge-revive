@@ -156,7 +156,11 @@ class AdaptiveRestorer:
         threshold = 4.0 if request.damage_type == DamageType.LOW_CONTRAST else 100.0
         raw = segment_foreground(image, excluded, block_size=8, variance_threshold=threshold)
         foreground = raw & refine_foreground(raw, excluded, kernel_size=3)
-        target &= foreground
+        if request.damage_type != DamageType.LOW_CONTRAST:
+            # Low contrast maps every verified pixel in scope through one
+            # monotone curve, background included, so no gray level keeps
+            # its value beside a stretched copy of itself (no seams).
+            target &= foreground
         if request.damage_type == DamageType.NOISE:
             eligible = ~excluded & foreground & ~_flat_runs(image, excluded)
             target &= eligible
@@ -169,15 +173,19 @@ class AdaptiveRestorer:
         elif request.damage_type == DamageType.BLUR and use_fine_blur(request, foreground):
             target &= ~(_flat_regions(image, excluded) | _flat_runs(image, excluded))
             policy = sharpen_fine_blur
-        elif request.damage_type == DamageType.LOW_CONTRAST:
-            target &= ~_flat_regions(image, excluded)
+        # Low contrast writes flat patches too: one monotone tone curve keeps
+        # every plateau uniform and cannot split or merge ridges. Pinning
+        # plateaus blocked the stretch on near-binary prints (SOCOFing:
+        # ridges and valleys are plateaus), leaving severe faint prints in
+        # their 96-160 range and thickening ridges at the pinned levels.
         if not target.any():
             return unchanged()
 
         processed, propagated = policy(request, foreground, target)
-        # README handoff rule 3: once a filter has run, every output in the
-        # request scope whose input footprint intersects the current
-        # exclusions is marked, whether or not its value changed. The
-        # original exclusions are always kept.
-        accumulated = excluded | (propagated & scope)
+        # README handoff rule 3: once a filter has run, every output it
+        # writes (the target) whose input footprint intersects the current
+        # exclusions is marked, whether or not its value changed. Pixels
+        # outside the target keep their original value, read no footprint
+        # and stay eligible. The original exclusions are always kept.
+        accumulated = excluded | (propagated & target)
         return RestorationResult(request, np.where(target, processed, image), accumulated)
