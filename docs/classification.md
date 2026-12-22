@@ -61,6 +61,23 @@ matrices to `models/damage_classifier.metrics.json`.
 ## Integration contract
 
 `DamagePrediction.to_request(image)` creates the shared `RestorationRequest`.
+Load the optional adapter with
+`from src.classification import TorchDamageLocalizer` and pass
+`localizer=TorchDamageLocalizer(Path("models/damage_localizer.pt"), device="cpu")`
+to the classifier. Keep weights outside Git. Constructor errors propagate.
+Runtime localization failures retain the predicted labels without a mask.
+
+The reference U-Net uses two MaxPool2d(2) stages and independent sigmoid
+channels. Load a strict state dict from `build_localizer()` or a checkpoint
+with `model_state`. The default order is blur, noise, scratch, partial_missing,
+low_contrast. A localization_classes list overrides the order. Inputs are
+128 x 128 grayscale (INTER_AREA, scaled to [0, 1]). Resize probabilities with
+INTER_LINEAR before thresholding at 0.35, or 0.10 for scratch and partial
+missing. Checkpoint thresholds override these defaults. For non-clean predictions,
+the classifier also excludes the union of both unsafe channels at the
+safety threshold independently of the primary label. Direct localize()
+returns only the primary mask.
+
 `TorchDamageClassifier` accepts an optional localizer whose public boundary is:
 
 ```python

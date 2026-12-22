@@ -11,6 +11,7 @@ from src.classification.dataset import (
 )
 from src.classification.metrics import ClassificationMetrics, classification_metrics
 from src.classification.inference import DamageLocalizer, TorchDamageClassifier
+from src.classification.localizer import TorchDamageLocalizer
 from src.classification.prediction import DamagePrediction
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "SyntheticDamageGenerator",
     "SyntheticSample",
     "TorchDamageClassifier",
+    "TorchDamageLocalizer",
     "classification_metrics",
     "load_grayscale",
     "load_mask",
