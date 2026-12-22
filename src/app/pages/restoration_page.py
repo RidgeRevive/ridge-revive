@@ -200,8 +200,11 @@ class RestorationPage(QWidget):
         card = QVBoxLayout(self.view_card)
         card.setContentsMargins(SPACE.panel, SPACE.lg, SPACE.panel, SPACE.lg)
         card.setSpacing(SPACE.sm)
-        tabs_row = QHBoxLayout()
-        tabs_row.setSpacing(SPACE.xs)
+        # Two rows (single images, then comparisons) so seven tabs fit beside
+        # the fixed summary card at laptop widths without horizontal scrolling.
+        tabs_row = QGridLayout()
+        tabs_row.setHorizontalSpacing(SPACE.xs)
+        tabs_row.setVerticalSpacing(SPACE.xs)
         self.tab_group = QButtonGroup(self)
         self.tabs = {}
         for index, key in enumerate("restoration_tab_" + view for view in VIEWS):
@@ -213,9 +216,9 @@ class RestorationPage(QWidget):
                 f" background: transparent; font-weight: 600; }}"
                 f"QPushButton:checked {{ background: {COLORS.blue}; color: {COLORS.on_primary}; border-color: {COLORS.blue}; }}")
             self.tab_group.addButton(tab, index)
-            tabs_row.addWidget(tab)
+            tabs_row.addWidget(tab, index // 4, index % 4)
             self.tabs[key] = tab
-        tabs_row.addStretch()
+        tabs_row.setColumnStretch(4, 1)
         card.addLayout(tabs_row)
         self.stack = QStackedWidget()
         card.addWidget(self.stack, 1)

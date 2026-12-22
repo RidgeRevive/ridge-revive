@@ -388,6 +388,19 @@ class AutomaticWorkflowTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(self.window.workspace_scroll.verticalScrollBar().maximum(), 0)
 
+    def test_restoration_view_tabs_fit_without_horizontal_scrolling(self):
+        self.open()
+        self.load(ridges())
+        self.verify_everything()
+        self.restore()
+        self.window.navigation.buttons["restoration"].click()
+        page = self.window.page_registry["restoration"]
+        for size in ((1280, 800), (1440, 900), (1920, 1080)):
+            with self.subTest(size=size):
+                self.window.resize(*size)
+                self.app.processEvents()
+                self.assertEqual(page.horizontalScrollBar().maximum(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
