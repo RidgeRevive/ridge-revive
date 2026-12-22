@@ -19,6 +19,15 @@ from src.common.contracts import Gray, Mask
 
 _SSIM_WIN = 7
 _CLARITY_SIGMA = 2.0
+# Explicit 3-sigma window. With ksize (0, 0) OpenCV picks a 4-sigma window for
+# float images (radius 8 here), wider than CLARITY_RADIUS allows: pixels just
+# outside the verified footprint then leaked into clarity and noise.
+_BLUR_RADIUS = int(math.ceil(3 * _CLARITY_SIGMA))
+_BLUR_KSIZE = (2 * _BLUR_RADIUS + 1, 2 * _BLUR_RADIUS + 1)
+
+
+def _structure_blur(a: np.ndarray) -> np.ndarray:
+    return cv2.GaussianBlur(a, _BLUR_KSIZE, _CLARITY_SIGMA)
 
 
 def _validate(image: np.ndarray, eligible: np.ndarray) -> None:
@@ -91,7 +100,7 @@ def noise_sigma(image: Gray, eligible: Mask) -> float:
     img = image.astype(np.float64)
     gx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=3)
     gy = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=3)
-    blur = lambda a: cv2.GaussianBlur(a, (0, 0), _CLARITY_SIGMA)
+    blur = _structure_blur
     gxx, gyy, gxy = blur(gx * gx), blur(gy * gy), blur(gx * gy)
     theta = 0.5 * np.arctan2(2.0 * gxy, gxx - gyy)  # gradient direction
     dx, dy = -np.sin(theta), np.cos(theta)           # along-ridge direction
@@ -113,7 +122,7 @@ def noise_sigma(image: Gray, eligible: Mask) -> float:
 
 
 # Sobel (1) plus the Gaussian window (~3 sigma) must stay inside the region.
-CLARITY_RADIUS = 1 + int(math.ceil(3 * _CLARITY_SIGMA))
+CLARITY_RADIUS = 1 + _BLUR_RADIUS
 
 
 def coherence_map(image: Gray) -> np.ndarray:
@@ -125,7 +134,7 @@ def coherence_map(image: Gray) -> np.ndarray:
     img = image.astype(np.float64)
     gx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=3)
     gy = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=3)
-    blur = lambda a: cv2.GaussianBlur(a, (0, 0), _CLARITY_SIGMA)
+    blur = _structure_blur
     gxx, gyy, gxy = blur(gx * gx), blur(gy * gy), blur(gx * gy)
     energy = gxx + gyy
     with np.errstate(divide="ignore", invalid="ignore"):

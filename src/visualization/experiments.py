@@ -56,6 +56,8 @@ DAMAGE_ORDER = ("blur", "noise", "low_contrast", "scratch", "partial_missing")
 SEVERITY_ORDER = ("mild", "moderate", "severe")
 PSNR_CAP = 100.0  # identical pixels give inf; capped so means stay finite
 FIDELITY_TYPES = ("blur", "noise", "low_contrast")  # region survives exclusion
+# Quality report fields also computed inside the damaged region.
+LOCAL_METRICS = ("score", "sharpness", "contrast", "noise_sigma", "ridge_clarity")
 
 Method = Callable[[RestorationRequest], RestorationResult]
 
@@ -188,12 +190,19 @@ def evaluate_sample(sample: Sample, methods: dict[str, Method] = DEFAULT_METHODS
 
     any_excluded = np.logical_or.reduce([r.exclusion_mask for r in results.values()])
     region = damage & ~any_excluded
+    # The quality score of every method (A is "before") uses one verified area:
+    # pixels no method excluded. With no such pixel no score is produced.
+    shared = ~any_excluded
 
     rows = []
     for name, res in results.items():
         out = res.restored
-        eligible = ~res.exclusion_mask
-        report = assess(out, eligible) if eligible.any() else None
+        report = assess(out, shared) if shared.any() else None
+        # Same score restricted to the damaged pixels (also shared by every
+        # method), where restoration actually changes the image.
+        local = assess(out, region) if region.any() else None
+        local_values = {f"{k}_damage": (getattr(local, k) if local and local.scored else math.nan)
+                        for k in LOCAL_METRICS}
         rows.append({
             "image_id": sample.image_id,
             "subject_id": sample.subject_id,
@@ -206,7 +215,9 @@ def evaluate_sample(sample: Sample, methods: dict[str, Method] = DEFAULT_METHODS
             "psnr": _safe(metrics.psnr, clean, out, region) if region.any() else math.nan,
             "ssim": _safe(metrics.ssim, clean, out, region) if region.any() else math.nan,
             "score": report.score if report and report.scored else math.nan,
-            "coverage": float(eligible.mean()),
+            **local_values,
+            "coverage": float(shared.mean()),
+            "method_coverage": float((~res.exclusion_mask).mean()),
             "changed_frac": float((out != damaged)[damage].mean()) if damage.any() else 0.0,
             "seconds": round(seconds[name], 5),
         })
@@ -247,7 +258,10 @@ def _stats(values: Iterable[float]) -> tuple[int, float, float]:
 
 
 def summarize(rows: Sequence[dict],
-              metric_names: Sequence[str] = ("psnr", "ssim", "score", "coverage")) -> list[dict]:
+              metric_names: Sequence[str] = ("psnr", "ssim", "score", "score_damage",
+                                             "ridge_clarity_damage", "contrast_damage",
+                                             "sharpness_damage", "noise_sigma_damage",
+                                             "coverage", "method_coverage")) -> list[dict]:
     """Mean, std and valid count per damage type, severity and method."""
     groups = defaultdict(list)
     for r in rows:
@@ -328,7 +342,8 @@ def read_csv(path: str | Path) -> list[dict]:
     with open(path, newline="") as fh:
         rows = list(csv.DictReader(fh))
     for r in rows:
-        for k in ("psnr", "ssim", "score", "coverage", "changed_frac", "seconds"):
+        for k in ("psnr", "ssim", "score", "coverage", "method_coverage", "changed_frac", "seconds",
+                  *(f"{m}_damage" for m in LOCAL_METRICS)):
             if k in r:
                 r[k] = float(r[k]) if r[k] not in ("", "nan") else math.nan
     return rows
@@ -340,7 +355,10 @@ def read_csv(path: str | Path) -> list[dict]:
 
 _COLORS = {"A": "#9aa5b1", "B": "#f2a541", "C": "#2f6fde"}
 _YLABEL = {"psnr": "PSNR in damaged region (dB)", "ssim": "SSIM in damaged region",
-           "score": "Quality score (0-100)", "coverage": "Matching coverage"}
+           "score": "Quality score (0-100), shared verified area",
+           "score_damage": "Quality score (0-100) in damaged region",
+           "coverage": "Verified area shared by all methods",
+           "method_coverage": "Matching coverage (method's own verified area)"}
 
 
 def plot_by_severity(summary: Sequence[dict], metric: str = "psnr",
@@ -428,8 +446,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"done in {time.perf_counter() - t0:.0f}s")
 
     summary = summarize(rows)
-    comparison = compare_methods(rows, "C", "B") + compare_methods(rows, "C", "A") \
-        + compare_methods(rows, "B", "A")
+    higher_is_better = ("psnr", "ssim", "score", "score_damage")
+    comparison = [row for a, b in (("C", "B"), ("C", "A"), ("B", "A"))
+                  for row in compare_methods(rows, a, b, higher_is_better)]
     write_csv(rows, out / "raw.csv")
     write_csv(summary, out / "summary.csv")
     write_csv(comparison, out / "comparison.csv")
@@ -439,7 +458,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for metric in ("psnr", "ssim"):
         plot_by_severity(summary, metric).savefig(figs / f"{metric}_by_severity.png", dpi=200)
         plot_by_type(rows, metric).savefig(figs / f"{metric}_by_type.png", dpi=200)
-    plot_by_type(rows, "coverage", DAMAGE_ORDER).savefig(figs / "coverage_by_type.png", dpi=200)
+    plot_by_type(rows, "method_coverage", DAMAGE_ORDER).savefig(figs / "coverage_by_type.png", dpi=200)
     plot_by_type(rows, "score", DAMAGE_ORDER).savefig(figs / "score_by_type.png", dpi=200)
     first = {}
     for s in samples:
