@@ -96,8 +96,13 @@ screen, subject to the 900 × 480 logical-pixel minimum.
   detected minutiae of the current result. `pages/matching_page.py` matches the
   original and the restored image against a user-supplied reference whose
   verified area is marked first (a new reference starts all unverified). Both
-  run off the GUI thread; any change to the restoration, the reference or its
-  mask retires earlier results instead of relabelling them.
+  run off the GUI thread; any change to the restoration, the reference, its
+  mask or the algorithm retires earlier results instead of relabelling them.
+  A dropdown selects Classical Matching or ML-Based Matching (Logistic
+  Regression). The ML option loads the local `models/logistic.json` with
+  `MLMatcher.load()`, passes it to `compare_matching()` and shows the
+  `accepts()` decision per side (Match, No Match, Insufficient Data). A missing
+  or unreadable model shows a warning and never starts a match.
 - `state.py` checks the public restoration, quality, classification, feature
   extraction and matching APIs and supplies sanitized warnings. Automatic classification
   requires a configured PyTorch classifier and trained model checkpoint.
