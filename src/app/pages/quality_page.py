@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from src.app.text import TEXT
 from src.app.theme import COLORS, SPACE, TYPE, color, font
 from src.app.widgets.primitives import Card, action, label
-from src.integration.models import IntegrationResult
+from src.integration.models import Availability, IntegrationResult
 
 # Metric key, label key, higher-is-better, format.
 METRICS = (
@@ -219,8 +219,8 @@ class QualityPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._result: IntegrationResult | None = None
-        # Set by the window when a matcher is connected; the pipeline itself
-        # never matches, so its "no matcher" warning is replaced, not dropped.
+        # Set by the window when a matcher is connected. The pipeline's
+        # matching_status then says whether this result can be matched.
         self.matching_available = False
         column = QVBoxLayout(self)
         column.setContentsMargins(24, SPACE.sm, 24, SPACE.sm)
@@ -494,10 +494,8 @@ class QualityPage(QWidget):
         if result is None:
             return
         self._set_features(result, features)
-        request = result.restoration.request
-        from src.app.text import DAMAGE_LABELS, SEVERITY_LABELS
-        self.labels_note.setText(TEXT["quality_labels"].format(
-            damage=DAMAGE_LABELS[request.damage_type.value], severity=SEVERITY_LABELS[request.severity.value]))
+        from src.app.analysis_readout import label_summary
+        self.labels_note.setText(label_summary(result))
         quality = result.quality
         for key, _, higher_better, fmt in METRICS:
             before_cell, after_cell, change_cell = self.cells[key]
@@ -520,9 +518,10 @@ class QualityPage(QWidget):
         self.analysis.setText(f"{result.analysis_coverage*100:.1f}%")
         notes = [result.quality_status.message] if result.quality_status.message else []
         notes += [w for w in result.warnings if w not in notes]
-        matching_warning = result.matching_status.message
-        if self.matching_available and matching_warning in notes:
-            notes[notes.index(matching_warning)] = TEXT["matching_quality_note"]
+        # The pipeline reports whether this result can be matched; a blocked
+        # result keeps its reason, a ready one points to the Matching page.
+        if self.matching_available and result.matching_status.state == Availability.AVAILABLE:
+            notes.append(TEXT["matching_quality_note"])
         self.notes.setText("\n".join("• " + note for note in notes) or TEXT["quality_no_notes"])
 
         heatmaps = result.heatmaps

@@ -1,10 +1,12 @@
-"""Integrated manual preparation surface; capabilities require real bindings."""
+"""Preparation surface: automatic or manual labels; capabilities require real bindings."""
 from collections.abc import Callable
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup, QGridLayout, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from src.common.contracts import DamageType, RestorationRequest, Severity
 from src.integration import Availability
@@ -31,9 +33,17 @@ class EnumSelectionCombo(SelectionCombo):
         return self.itemData(self.currentIndex(), role)
 
 
+MODE_AUTOMATIC, MODE_MANUAL = "automatic", "manual"
+DETECTION_ROWS = ("damage", "severity", "confidence", "localization", "method")
+
+
 class RestorationControls(Card):
+    mode_changed = Signal(str)
+
     def __init__(self, modules: ModuleAvailability | None = None):
         super().__init__(radius=LAYOUT.console_radius, surface="console")
+        self._mode = MODE_MANUAL
+        self._automatic_enabled = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._compact = None
         self._busy = False
@@ -48,17 +58,21 @@ class RestorationControls(Card):
         self.header_widget = QWidget()
         header = QHBoxLayout(self.header_widget)
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(SPACE.lg)
+        header.setSpacing(SPACE.md)
         titles = QVBoxLayout()
         titles.setSpacing(SPACE.xs)
         titles.addWidget(label(TEXT["controls_title"], size=TYPE.subheading, bold=True))
-        description = label(TEXT["manual_description"], size=TYPE.caption, role="secondary")
-        description.setWordWrap(True)
-        titles.addWidget(description)
+        self.description = label(TEXT["manual_description"], size=TYPE.caption, role="secondary")
+        self.description.setWordWrap(True)
+        titles.addWidget(self.description)
         header.addLayout(titles, 1)
-        module_info = QVBoxLayout()
-        module_info.setSpacing(SPACE.xs)
         available = modules is not None and modules.classification == Availability.AVAILABLE
+        # Module and model readiness; shown in wide layouts, otherwise in the
+        # Automatic Detection tooltip and the detection status line.
+        self.module_info = QWidget()
+        module_info = QVBoxLayout(self.module_info)
+        module_info.setContentsMargins(0, 0, 0, 0)
+        module_info.setSpacing(SPACE.xs)
         self.classification_status = label(TEXT["classification_api_ready" if available else "classification_api_pending"],
                                            size=TYPE.caption, bold=True)
         self.model_status = label(TEXT["console_model_pending"], size=TYPE.caption, role="secondary")
@@ -67,8 +81,63 @@ class RestorationControls(Card):
             widget.setAlignment(Qt.AlignmentFlag.AlignRight)
             widget.setToolTip(TEXT["classification_requirements"])
             module_info.addWidget(widget)
-        header.addLayout(module_info, 1)
+        header.addWidget(self.module_info, 1)
+
+        # Automatic / manual mode, in the header row to keep the console short.
+        self.mode_widget = QWidget()
+        self.mode_widget.setAccessibleName(TEXT["mode_title"])
+        mode_row = QHBoxLayout(self.mode_widget)
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_row.setSpacing(SPACE.xs)
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        self.mode_buttons = {}
+        for key, text_key, help_key in ((MODE_AUTOMATIC, "mode_automatic", "mode_automatic_help"),
+                                        (MODE_MANUAL, "mode_manual", "mode_manual_help")):
+            button = QPushButton(TEXT[text_key])
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setAccessibleName(TEXT[text_key])
+            button.setToolTip(TEXT[help_key])
+            button.setAccessibleDescription(TEXT[help_key])
+            button.setStyleSheet(
+                f"QPushButton {{ border: 1px solid {COLORS.surface_border}; border-radius: 8px; padding: 5px 10px;"
+                f" background: transparent; font-weight: 600; }}"
+                f"QPushButton:checked {{ background: {COLORS.blue}; color: {COLORS.on_primary};"
+                f" border-color: {COLORS.blue}; }}"
+                f"QPushButton:disabled {{ color: {COLORS.text_secondary}; }}")
+            button.clicked.connect(lambda checked=False, mode=key: self.set_mode(mode))
+            self._mode_group.addButton(button)
+            self.mode_buttons[key] = button
+            mode_row.addWidget(button)
+        self.mode_buttons[MODE_MANUAL].setChecked(True)
+        self.mode_buttons[MODE_AUTOMATIC].setEnabled(False)
+        self.mode_buttons[MODE_AUTOMATIC].setToolTip(TEXT["mode_automatic_unavailable"])
+        header.addWidget(self.mode_widget, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addWidget(self.header_widget)
+
+        # Detection readout. Manual Selection shows only what the controls do
+        # not: localization and the restoration method.
+        self.detection_widget = QWidget()
+        self.detection_widget.setAccessibleName(TEXT["detection_title"])
+        detection = QGridLayout(self.detection_widget)
+        detection.setContentsMargins(0, 0, 0, 0)
+        detection.setHorizontalSpacing(SPACE.md)
+        detection.setVerticalSpacing(2)
+        self._detection_grid = detection
+        self.detection_values = {}
+        self._detection_captions = {}
+        for key in DETECTION_ROWS:
+            self._detection_captions[key] = label(TEXT["detection_" + key], size=TYPE.caption, role="secondary")
+            value = label("—", size=TYPE.caption, bold=True)
+            value.setWordWrap(True)
+            self.detection_values[key] = value
+        detection.setColumnStretch(1, 1)
+        detection.setColumnStretch(3, 1)
+        self.detection_status = label("", size=TYPE.caption, role="secondary")
+        self.detection_status.setWordWrap(True)
+        self._detection_layout = None
+        outer.addWidget(self.detection_widget)
 
         self.damage = EnumSelectionCombo(DamageType)
         self.damage.setAccessibleName(TEXT["damage_type"])
@@ -210,6 +279,94 @@ class RestorationControls(Card):
         self._busy = bool(busy)
         self._update_availability()
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    # Automatic / manual mode -------------------------------------------------
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
+    def automatic_enabled(self) -> bool:
+        return self._automatic_enabled
+
+    def set_automatic_enabled(self, enabled: bool) -> None:
+        """Offer Automatic Detection only when a classifier adapter exists."""
+        self._automatic_enabled = bool(enabled)
+        self.mode_buttons[MODE_AUTOMATIC].setToolTip(
+            TEXT["mode_automatic_help" if enabled else "mode_automatic_unavailable"])
+        if not enabled and self._mode == MODE_AUTOMATIC:
+            self.set_mode(MODE_MANUAL)
+        self._update_availability()
+
+    def set_mode(self, mode: str, *, notify: bool = True) -> None:
+        if mode not in (MODE_AUTOMATIC, MODE_MANUAL):
+            raise ValueError("Unknown detection mode")
+        if mode == MODE_AUTOMATIC and not self._automatic_enabled:
+            mode = MODE_MANUAL
+        self.mode_buttons[mode].setChecked(True)
+        if mode == self._mode:
+            return
+        self._mode = mode
+        self.description.setText(TEXT["automatic_description" if mode == MODE_AUTOMATIC
+                                      else "manual_description"])
+        self._apply_mode_visibility()
+        self._prepared_request = None
+        self._update_availability()
+        if notify:
+            self.mode_changed.emit(mode)
+
+    def _apply_mode_visibility(self) -> None:
+        """Automatic mode needs no sample gallery; manual mode needs no AI mirror rows."""
+        automatic = self._mode == MODE_AUTOMATIC
+        self.damage_group.setVisible(not self._strip and not automatic)
+        self._place_detection(automatic)
+        # The desktop side column is narrow: readiness moves to tooltips and the status line.
+        roomy = not getattr(self, "_column", False)
+        self.description.setVisible(roomy)
+        self.module_info.setVisible(roomy)
+        self.updateGeometry()
+
+    def _place_detection(self, automatic: bool) -> None:
+        """Automatic: the AI fields in reading order. Manual: one row, no mirrored fields."""
+        if self._detection_layout == automatic:
+            return
+        self._detection_layout = automatic
+        grid = self._detection_grid
+        for key in DETECTION_ROWS:
+            grid.removeWidget(self._detection_captions[key])
+            grid.removeWidget(self.detection_values[key])
+        grid.removeWidget(self.detection_status)
+        if automatic:
+            places = {"damage": (0, 0, 1), "severity": (0, 2, 1), "confidence": (1, 0, 1),
+                      "localization": (1, 2, 1), "method": (2, 0, 3)}
+        else:
+            places = {"localization": (0, 0, 1), "method": (0, 2, 1)}
+        for key in DETECTION_ROWS:
+            shown = key in places
+            self._detection_captions[key].setVisible(shown)
+            self.detection_values[key].setVisible(shown)
+            if shown:
+                row, column, span = places[key]
+                grid.addWidget(self._detection_captions[key], row, column)
+                grid.addWidget(self.detection_values[key], row, column + 1, 1, span)
+        grid.addWidget(self.detection_status, 3 if automatic else 1, 0, 1, 4)
+
+    def set_detection(self, values: dict[str, str], status: str, *, warning: bool = False,
+                      changed: bool = False) -> None:
+        """Show detection fields exactly as supplied by the workflow; nothing is inferred."""
+        for key in DETECTION_ROWS:
+            self.detection_values[key].setText(values.get(key) or "—")
+        self.detection_status.setText(status)
+        self.detection_status.setVisible(bool(status))
+        role = "error" if warning else "secondary"
+        self.detection_status.setStyleSheet(
+            f"color: {COLORS.error};" if warning else (f"color: {COLORS.blue}; font-weight: 600;" if changed else ""))
+        self.detection_status.setProperty("role", role)
+        self.detection_status.setAccessibleDescription(status)
+
     def _damage_changed(self) -> None:
         previous = self.severity.currentData()
         members = (Severity.NONE,) if self.damage.currentData() == DamageType.CLEAN else tuple(
@@ -253,6 +410,8 @@ class RestorationControls(Card):
         self.mask_status.setText(TEXT["console_verified"].format(verified=f"{verified:,}", total=f"{mask.size:,}")
                                  if mask is not None and verified else TEXT["mask_pending"])
         self.damage.setEnabled(not self._busy)
+        self.mode_buttons[MODE_MANUAL].setEnabled(not self._busy)
+        self.mode_buttons[MODE_AUTOMATIC].setEnabled(not self._busy and self._automatic_enabled)
         self.severity.setEnabled(not self._busy and self.damage.currentData() != DamageType.CLEAN)
         for button in self.damage_buttons.values():
             button.setEnabled(not self._busy)
@@ -336,6 +495,7 @@ class RestorationControls(Card):
                                  0 if stacked else 2, 1, 2 if stacked else 1)
         self._mask_grid.setColumnStretch(1, 1)
         self.restore_button.setMinimumHeight(LAYOUT.control_min_height if compact else LAYOUT.console_action_height)
+        self._apply_mode_visibility()
 
     @property
     def strip(self) -> bool:
@@ -344,8 +504,9 @@ class RestorationControls(Card):
     def set_strip(self, strip: bool) -> None:
         """Focus view: keep only the control row and a one-line analysis summary."""
         self._strip = bool(strip)
-        for widget in (self.header_widget, self.damage_group):
+        for widget in (self.header_widget, self.damage_group, self.detection_widget):
             widget.setVisible(not self._strip)
+        self._apply_mode_visibility()
         self.texture_note.setVisible(not self._strip and not getattr(self, "_column", False))
         self.summary.setVisible(self._strip)
         self.updateGeometry()

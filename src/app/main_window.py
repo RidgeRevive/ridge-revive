@@ -155,7 +155,7 @@ class WorkspaceHeader(Card):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, modules: ModuleAvailability | None = None):
+    def __init__(self, modules: ModuleAvailability | None = None, *, classifier=None):
         super().__init__()
         self._focus_reveal_pending = False
         self.modules = inspect_modules() if modules is None else modules
@@ -188,7 +188,7 @@ class MainWindow(QMainWindow):
         background_layout.addWidget(self.pages)
         body.addWidget(self.background, 1)
         row.addLayout(body, 1)
-        self.command_center = CommandCenter(self.clock, self.geometry_cache, self.modules)
+        self.command_center = CommandCenter(self.clock, self.geometry_cache, self.modules, classifier)
         self.workspace_scroll = self._scroll(self.command_center)
         self.page_registry = {"workspace": self.workspace_scroll}
         self.pages.addWidget(self.workspace_scroll)
@@ -203,8 +203,7 @@ class MainWindow(QMainWindow):
         self.command_center.analysis_changed.connect(self.matching_page.set_result)
         self.matching_page.workspace_requested.connect(lambda: self._select_page("workspace"))
         # Matching reads the workspace's minutiae, so it needs the extractor too.
-        self.matching_connected = (self.command_center.features_connected
-                                   and self.modules.matching == Availability.AVAILABLE)
+        self.matching_connected = self.command_center.matching_connected
         self.quality_page.matching_available = self.matching_connected
         for key in ("settings", "about"):
             page = QWidget()

@@ -10,12 +10,14 @@ import numpy as np
 from src.common.contracts import (
     DamageType, Gray, Mask, RestorationRequest, RestorationResult, Restorer, Severity,
 )
+from src.integration.classification import localization_status, prediction_matches_request
 from src.integration.models import (
     Availability, ClassificationSource, HeatmapOptions, HeatmapResult,
     IntegrationError, IntegrationResult, StageStatus,
 )
 
 if TYPE_CHECKING:
+    from src.classification.prediction import DamagePrediction
     from src.quality.score import Comparison
 
 
@@ -100,6 +102,69 @@ def _eligibility(result: RestorationResult) -> Mask | None:
     if not np.array_equal(eligible, ~result.exclusion_mask):
         raise ValueError("Matching eligibility contradicts the restoration exclusions")
     return _snapshot(eligible) if eligible.any() else None
+
+
+def _classification_status(
+    request: RestorationRequest, source: ClassificationSource, prediction: DamagePrediction | None,
+) -> StageStatus:
+    """Report what actually produced the labels; never claim an AI result without one."""
+    if prediction is not None:
+        from src.classification.prediction import DamagePrediction
+
+        if not isinstance(prediction, DamagePrediction):
+            raise TypeError("prediction must be a DamagePrediction")
+        if prediction.exclusion_mask.shape != request.image.shape:
+            raise ValueError("Prediction masks must be aligned with the request image")
+    if source == ClassificationSource.AUTOMATIC:
+        if prediction is None:
+            raise ValueError("AUTOMATIC provenance requires the classifier's DamagePrediction")
+        if not prediction_matches_request(prediction, request):
+            raise ValueError("AUTOMATIC request does not match its prediction; label it MANUAL")
+        return StageStatus(
+            Availability.AVAILABLE,
+            f"AI classification: {prediction.damage_type.value} · {prediction.severity.value} "
+            f"({prediction.confidence:.0%} confidence).",
+        )
+    if prediction is not None:
+        return StageStatus(
+            Availability.UNAVAILABLE,
+            f"The AI prediction ({prediction.damage_type.value} · {prediction.severity.value}) "
+            "was changed by the user; manual labels were used.",
+        )
+    if source == ClassificationSource.MANUAL:
+        return StageStatus(Availability.UNAVAILABLE,
+                           "Automatic classification was not used; manual labels were supplied.")
+    return StageStatus(Availability.UNAVAILABLE,
+                       "Automatic classification was not used; external labels were supplied.")
+
+
+def _matching_status(request: RestorationRequest, eligible: Mask | None, requested: bool,
+                     needs_review: bool = False) -> StageStatus:
+    """Matching readiness of this result; matching itself runs against a reference later."""
+    if not requested:
+        return StageStatus(Availability.UNAVAILABLE,
+                           "Fingerprint matching was not requested for this run.")
+    if needs_review:
+        # Person 2's confidence gate could not decide the label; a person must.
+        return StageStatus(Availability.UNAVAILABLE,
+                           "Matching is blocked: the classifier could not decide this label, so the "
+                           "whole image stays excluded until you review it in Manual Selection.")
+    if eligible is None:
+        if (request.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
+                and (request.damage_mask is None or not request.damage_mask.any())):
+            return StageStatus(Availability.UNAVAILABLE,
+                               "Matching is blocked: the scratch or missing area has no reliable "
+                               "localization, so the whole image is excluded.")
+        return StageStatus(Availability.UNAVAILABLE,
+                           "Matching is blocked: no verified pixels remain after restoration.")
+    try:
+        from src.matching import compare_matching
+    except Exception:
+        return StageStatus(Availability.UNAVAILABLE, "The matching module could not be initialized.")
+    if not callable(compare_matching):
+        return StageStatus(Availability.UNAVAILABLE, "The matching module could not be initialized.")
+    return StageStatus(Availability.AVAILABLE,
+                       "Ready for matching against a verified reference on its verified pixels.")
 
 
 def _finite_number(value: object) -> bool:
@@ -214,9 +279,10 @@ def _build_heatmaps(
 class IntegrationPipeline:
     """Stateless orchestration using the existing injectable Restorer protocol.
 
-    Future classifiers can supply explicitly labelled requests with EXTERNAL
-    provenance. Future matching integration can consume the returned restoration
-    and verified mask; this service guesses neither module's future API.
+    AI labels come from ``DamageClassifierService`` and ``request_from_prediction``
+    (see ``src.integration.classification``) and are passed with AUTOMATIC
+    provenance together with their prediction. Matching consumes the returned
+    restoration and its verified mask; ``matching_status`` says whether it can.
     Unexpected dependency failures raise IntegrationError with the original cause.
     """
 
@@ -235,18 +301,31 @@ class IntegrationPipeline:
         *,
         classification_source: ClassificationSource = ClassificationSource.MANUAL,
         heatmaps: HeatmapOptions | None = None,
+        prediction: DamagePrediction | None = None,
+        matching: bool = False,
     ) -> IntegrationResult:
         """Restore a validated request, then analyze only its verified pixels.
 
-        No data is logged, matched, classified automatically, or exported. Quality
-        before/after and heatmaps use one immutable conservative analysis mask.
-        Raw matching eligibility remains available separately. Heatmaps are opt-in.
+        No data is logged, matched, or exported. Quality before/after and
+        heatmaps use one immutable conservative analysis mask. Raw matching
+        eligibility remains available separately. Heatmaps are opt-in.
+
+        ``prediction`` is the real classifier output the caller used, if any.
+        With AUTOMATIC provenance it is required and must match the request's
+        labels, damage mask and exclusions. With MANUAL provenance it records
+        that the user overrode it. ``matching=True`` states that the caller has
+        a matcher connected; ``matching_status`` then reports whether this
+        result's verified region can be matched, or why it cannot.
         """
         _validate_request(request)
         if not isinstance(classification_source, ClassificationSource):
             raise TypeError("Use a ClassificationSource member")
         if heatmaps is not None and not isinstance(heatmaps, HeatmapOptions):
             raise TypeError("Expected HeatmapOptions or None")
+        if not isinstance(matching, bool):
+            raise TypeError("matching must be a bool")
+        classification_status = _classification_status(request, classification_source, prediction)
+        localization = localization_status(request.damage_type, request.damage_mask)
 
         try:
             restoration = self._restorer.restore(request)
@@ -263,15 +342,12 @@ class IntegrationPipeline:
                 "eligibility", "Eligibility calculation failed or contradicted the exclusion mask.",
             ) from exc
 
-        label_message = (
-            "Automatic classification is unavailable; manual labels were supplied."
-            if classification_source == ClassificationSource.MANUAL else
-            "Automatic classification is unavailable; external labels were supplied."
-        )
-        classification_status = StageStatus(Availability.UNAVAILABLE, label_message)
-        matching_message = "Fingerprint matching is unavailable; no matcher is integrated."
-        matching_status = StageStatus(Availability.UNAVAILABLE, matching_message)
-        warnings = [label_message, matching_message]
+        needs_review = (classification_source == ClassificationSource.AUTOMATIC
+                        and bool(getattr(prediction, "needs_review", False)))
+        matching_status = _matching_status(request, eligible, matching, needs_review)
+        # Only absences are warnings; an available stage's message is informational.
+        warnings = [status.message for status in (classification_status, matching_status, localization)
+                    if status.message and status.state in (Availability.UNAVAILABLE, Availability.FAILED)]
         heatmap_status = StageStatus(Availability.NOT_REQUESTED)
         if eligible is None:
             message = "No verified pixels are available; quality, heatmaps, and matching were skipped."
@@ -284,7 +360,7 @@ class IntegrationPipeline:
                 heatmap_status=unavailable if heatmaps is not None else heatmap_status,
                 automatic_classification_status=classification_status,
                 matching_status=matching_status, classification_source=classification_source,
-                warnings=tuple(warnings),
+                warnings=tuple(warnings), localization_status=localization, prediction=prediction,
             )
 
         try:
@@ -343,5 +419,5 @@ class IntegrationPipeline:
             quality_status=quality_status, heatmap_status=heatmap_status,
             automatic_classification_status=classification_status,
             matching_status=matching_status, classification_source=classification_source,
-            warnings=tuple(warnings),
+            warnings=tuple(warnings), localization_status=localization, prediction=prediction,
         )

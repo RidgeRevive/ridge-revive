@@ -1,8 +1,66 @@
 # Integration core
 
-This package orchestrates the existing shared contracts, `AdaptiveRestorer`,
-quality comparison, and optional heatmaps. It contains no widgets, classifier,
-matcher, automatic export, or new processing algorithms.
+This package orchestrates the existing shared contracts, Person 2's
+`TorchDamageClassifier`, `AdaptiveRestorer`, quality comparison, and optional
+heatmaps. It contains no widgets, model, matcher, automatic export, or new
+processing algorithms: classification, restoration policy selection and
+matching stay in their owners' modules.
+
+## Automatic classification
+
+```python
+from src.integration import (
+    ClassificationSource, DamageClassifierService, IntegrationPipeline, request_from_prediction,
+)
+
+service = DamageClassifierService()          # models/damage_classifier.pt, CPU
+outcome = service.classify(image)            # loads the model once, lazily
+if outcome.available:
+    request = request_from_prediction(image, outcome.prediction,
+                                      verification_exclusion=user_exclusion_mask)
+    result = IntegrationPipeline().run(
+        request, classification_source=ClassificationSource.AUTOMATIC,
+        prediction=outcome.prediction, matching=True)
+else:
+    show(outcome.status.message)             # no placeholder labels are produced
+```
+
+- `DamageClassifierService.preflight()` checks the checkpoint file and the
+  PyTorch install without importing PyTorch or reading weights. `classify()`
+  returns a `ClassificationOutcome(status, reason, prediction, detail)`; reasons
+  are `ready`, `model_missing`, `torch_missing`, `model_invalid`,
+  `inference_failed` and `invalid_output`. The prediction is None unless the
+  status is AVAILABLE. Messages name exception types only, never paths.
+- The optional localizer checkpoint `models/damage_localizer.pt` is loaded as
+  `TorchDamageLocalizer(path, device="cpu")` from `src.classification` and
+  passed as `TorchDamageClassifier(..., localizer=...)`. It is attached only
+  when the file exists, the class is available and loads, and the classifier
+  accepts `localizer=`; otherwise the classifier loads alone and predictions
+  stay unlocalized. A broken localizer never blocks classification.
+  `service.localizer_state` reports `connected`, `missing`, `unsupported`,
+  `failed` or `not_loaded`. Localized masks arrive through the prediction's
+  `damage_mask`/`exclusion_mask` and are not re-thresholded here.
+  Checkpoints stay local (`/models/*` and `*.pt` are git-ignored).
+- A prediction with `needs_review=True` (Person 2's confidence gate) keeps the
+  whole image excluded; an automatic run reports matching as blocked until the
+  user reviews it, and the app shows a "Needs review" warning. Labels chosen
+  in Manual Selection run as a normal manual request.
+- The model is constructed on first use and cached; a load failure is cached
+  too (`reload()` retries). Calls are serialized with a lock, so one service
+  can be shared by sequential workers. Construct it on the GUI thread and call
+  `classify` from a worker.
+- `request_from_prediction` keeps the prediction's labels and `damage_mask`
+  unchanged and uses the union of the prediction's exclusions and the user's
+  verification exclusions. The baseline CNN has no localization head; its
+  all-False exclusions for global damage are not treated as verification, so
+  an unverified image stays fully excluded. Unlocalized scratch/partial-missing
+  predictions exclude the whole image and block matching.
+- `describe_restoration(request)` asks Person 3's `select_strategy` which
+  policy applies and returns a `RestorationPlan(method, parameters, edits_pixels)`.
+- `render_damage_heatmap(image, damage_mask, exclusion_mask)` calls Person 5's
+  expected `src.visualization.damage_heatmap.damage_heatmap` when it exists and
+  a localized damage mask is available; otherwise it returns UNAVAILABLE with a
+  reason. Quality heatmaps are never substituted for damage detection.
 
 ## Public use
 
@@ -50,9 +108,14 @@ whose `request` must be the exact input object. Shared snapshots, prior exclusio
 excluded pixel values, clean preservation, and explicit damage write boundaries
 are checked before analysis. Derived masks and heatmap arrays are immutable.
 
-Stage statuses distinguish AVAILABLE, UNAVAILABLE, and NOT_REQUESTED. Automatic
-classification and fingerprint matching are explicitly UNAVAILABLE. No score is
-invented: an unscored `Comparison` retains its None scores; a genuine 0.0 remains
+Stage statuses distinguish AVAILABLE, UNAVAILABLE, and NOT_REQUESTED.
+`automatic_classification_status` is AVAILABLE only for AUTOMATIC provenance
+with the exact prediction the request was built from (labels, damage mask and
+exclusions are checked); a MANUAL request with a prediction records a user
+override. `matching_status` is UNAVAILABLE ("not requested") unless the caller
+passes `matching=True`; it then reports readiness, or why matching is blocked
+(no verified pixels, or unlocalized scratch/missing damage). `localization_status`
+reports whether `damage_mask` localizes the damage. No score is invented: an unscored `Comparison` retains its None scores; a genuine 0.0 remains
 available. All-unverified results have no eligibility mask, quality comparison,
 or heatmaps. Small verified regions can have an unscored Comparison and NaN
 heatmaps; their statuses explain the unavailable scores.
@@ -163,7 +226,12 @@ create_request(image: Gray, damage_type: DamageType, severity: Severity,
 IntegrationPipeline(restorer: Restorer | None = None)
 IntegrationPipeline.run(request: RestorationRequest,
                         *, classification_source: ClassificationSource = ClassificationSource.MANUAL,
-                        heatmaps: HeatmapOptions | None = None) -> IntegrationResult
+                        heatmaps: HeatmapOptions | None = None,
+                        prediction: DamagePrediction | None = None,
+                        matching: bool = False) -> IntegrationResult
+DamageClassifierService(model_path=DEFAULT_CLASSIFIER_PATH, *, device="cpu", factory=None)
+request_from_prediction(image: Gray, prediction: DamagePrediction,
+                        *, verification_exclusion: Mask) -> RestorationRequest
 HeatmapOptions(block_size: int = 16, metric: Literal["clarity", "sharpness"] = "clarity",
                min_coverage: float = 0.5, alpha: float = 0.45)
 StageStatus(state: Availability, message: str | None = None)
@@ -171,7 +239,7 @@ IntegrationError(stage: str, message: str)
 ```
 
 `Availability` members are AVAILABLE, UNAVAILABLE, NOT_REQUESTED, FAILED, with
-matching lowercase string values. `ClassificationSource` is MANUAL or EXTERNAL.
+matching lowercase string values. `ClassificationSource` is MANUAL, EXTERNAL or AUTOMATIC.
 
 | IntegrationResult field | Type |
 | --- | --- |
@@ -184,6 +252,8 @@ matching lowercase string values. `ClassificationSource` is MANUAL or EXTERNAL.
 | automatic_classification_status, matching_status | StageStatus |
 | classification_source | ClassificationSource |
 | warnings | tuple[str, ...] |
+| localization_status | StageStatus |
+| prediction | DamagePrediction or None |
 
 `Comparison` contains `before`/`after: QualityReport` and four optional float
 fields: `psnr_before`, `psnr_after`, `ssim_before`, `ssim_after`. Its `score_delta`
@@ -218,7 +288,7 @@ are not assumed thread-safe: avoid sharing one instance across workers.
 Manual input should select actual DamageType/Severity enum members, present labels
 as manual, and require explicit verification/exclusion input. Start unknown image
 verification with an all-True exclusion mask; changing a label never clears it.
-Keep classifier/matcher controls visibly unavailable until real adapters exist.
+Keep classifier/matcher controls visibly unavailable when their adapters or models are missing.
 Display verified eligibility coverage and conservative analysis coverage under
 separate labels. Retain array ownership or copy when creating display images.
 Bound image sizes and block controls in the UI: the core does not impose file-size

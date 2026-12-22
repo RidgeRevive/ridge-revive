@@ -1,4 +1,4 @@
-"""GUI-independent outcomes for manual or externally labelled restoration."""
+"""GUI-independent outcomes for manual, external or AI-labelled restoration."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from src.common.contracts import Mask, RestorationResult
 
 if TYPE_CHECKING:
+    from src.classification.prediction import DamagePrediction
     from src.quality.score import Comparison
 
 
@@ -25,10 +26,15 @@ class Availability(StrEnum):
 
 
 class ClassificationSource(StrEnum):
-    """Provenance of supplied labels; this service performs no classification."""
+    """Provenance of the labels in a request.
+
+    AUTOMATIC requires the exact DamagePrediction the request was built from;
+    the pipeline verifies that the labels and masks really came from it.
+    """
 
     MANUAL = "manual"
     EXTERNAL = "external"
+    AUTOMATIC = "automatic"
 
 
 @dataclass(frozen=True)
@@ -111,7 +117,9 @@ class IntegrationResult:
     the original image coordinates. ``quality`` can contain unscored Comparison reports;
     consult ``quality_status`` and the reports' optional scores. An unavailable
     eligibility mask is None, never an invented all-clear mask. Labels and their
-    provenance describe caller input, never an automatic prediction.
+    provenance describe the request; ``prediction`` is set only when a real
+    classifier output was supplied (AUTOMATIC, or MANUAL after a user override).
+    ``localization_status`` reports whether ``damage_mask`` localizes the damage.
     """
 
     restoration: RestorationResult = field(repr=False)
@@ -128,3 +136,5 @@ class IntegrationResult:
     matching_status: StageStatus
     classification_source: ClassificationSource
     warnings: tuple[str, ...] = ()
+    localization_status: StageStatus = StageStatus(Availability.NOT_REQUESTED)
+    prediction: DamagePrediction | None = field(default=None, repr=False)
