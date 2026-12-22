@@ -71,17 +71,46 @@ def contrast(image: Gray, eligible: Mask) -> float:
     return float(values.std() / 255.0)
 
 
-def noise_sigma(image: Gray, eligible: Mask) -> float:
-    """Estimated Gaussian noise standard deviation in gray levels (Immerkaer 1996).
+# Pre-blur (0.7 -> 3 px), Sobel (1) and tensor window (2.0 -> 6 px) for the
+# ridge direction, plus the furthest along-ridge sample (2 px).
+_NOISE_STEPS = (1, 2)
+NOISE_RADIUS = 3 + 1 + int(math.ceil(3 * 2.0)) + max(_NOISE_STEPS)
 
-    Lower is cleaner. Fingerprint ridges add some response, so compare values
-    between images of the same finger rather than reading them as absolute.
+
+def noise_sigma(image: Gray, eligible: Mask) -> float:
+    """Estimated noise standard deviation in gray levels (ridge-aware).
+
+    Each pixel is compared with the mean of its neighbours 1 and 2 px away
+    *along the local ridge direction* (from the structure tensor). Ridges are
+    nearly constant along their own direction, so the residual is mostly noise
+    even when ridges are only ~3 px apart, where a plain Laplacian estimator
+    (Immerkaer 1996) mistakes ridges for noise. Robust (MAD) estimate. Lower
+    is cleaner.
     """
     _validate(image, eligible)
-    kernel = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float64)
-    response = cv2.filter2D(image.astype(np.float64), cv2.CV_64F, kernel)
-    values = np.abs(_scored(response, footprint_mask(eligible, 1), "noise"))
-    return float(math.sqrt(math.pi / 2.0) * values.mean() / 6.0)
+    img = image.astype(np.float64)
+    smooth = cv2.GaussianBlur(img, (0, 0), 0.7)
+    gx = cv2.Sobel(smooth, cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(smooth, cv2.CV_64F, 0, 1, ksize=3)
+    blur = lambda a: cv2.GaussianBlur(a, (0, 0), 2.0)
+    gxx, gyy, gxy = blur(gx * gx), blur(gy * gy), blur(gx * gy)
+    theta = 0.5 * np.arctan2(2.0 * gxy, gxx - gyy)  # gradient direction
+    dx, dy = -np.sin(theta), np.cos(theta)           # along-ridge direction
+    h, w = img.shape
+    yy, xx = np.mgrid[:h, :w].astype(np.float64)
+    neighbours, n = np.zeros_like(img), 0
+    for step in _NOISE_STEPS:
+        for sign in (1.0, -1.0):
+            neighbours += cv2.remap(
+                img, (xx + sign * step * dx).astype(np.float32),
+                (yy + sign * step * dy).astype(np.float32),
+                cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT,
+            )
+            n += 1
+    residual = img - neighbours / n
+    values = _scored(residual, footprint_mask(eligible, NOISE_RADIUS), "noise")
+    mad = float(np.median(np.abs(values - np.median(values))))
+    return 1.4826 * mad / math.sqrt(1.0 + 1.0 / n)
 
 
 # Sobel (1) plus the Gaussian window (~3 sigma) must stay inside the region.
