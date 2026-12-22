@@ -63,3 +63,41 @@ lowered the other classes, so validation macro F1 fell. Next things to try, judg
    yet).
 2. A lower learning rate or a cosine schedule: with augmentation the
    validation accuracy jumps between 28% and 77% from epoch to epoch.
+
+## Round 3: cosine schedule and mean-F1 selection
+
+Both runs: 25 epochs, `--augment --cosine --select mean` (the best epoch is
+picked by the mean of damage and severity macro F1 on validation). Scores come
+from the application adapter with no confidence gate.
+
+| Model (validation subjects) | Damage acc | Damage macro F1 | Clean recall | Severity acc | Severity macro F1 |
+|---|---|---|---|---|---|
+| current `damage_classifier.pt` | 72.8% | 69.2% | 34% | 54.2% | 48.2% |
+| `--class-weights` (awc) | **74.8%** | **72.7%** | **58%** | 58.8% | 54.6% |
+| no class weights (ac) | 78.7% | 69.1% | 0% | 70.8% | 55.1% |
+
+Without class weights the model again never predicts clean, so it is rejected.
+The class-weighted run is better than the current model on every validation
+metric, so it was checked once on test subjects:
+
+| Model (test subjects) | Damage acc | Damage macro F1 | Severity acc | Severity macro F1 |
+|---|---|---|---|---|
+| current | 70.8% | 65.0% | 53.6% | 45.0% |
+| awc | 72.3% | 66.2% | 59.5% | 50.3% |
+
+The gain is modest, and clean recall on test stays at 12% for both models.
+
+Reproduce:
+
+    python -m src.classification.training data/prepared/manifest.csv \
+        --output models/damage_classifier_v2.pt --epochs 25 \
+        --augment --class-weights --cosine --select mean
+
+### Confidence warning in the application
+
+On validation, labels with confidence below 0.5 contained 198 of the 202
+errors, and labels at or above 0.5 were right 99% of the time (the current
+model gives a similar result: 214 of 218 errors, 99%). On test subjects, the
+same rule caught 148 of 177 errors, and labels at or above 0.5 were right 92%
+of the time. The application now shows a "Low confidence" warning under 0.5
+but still lets the user continue.

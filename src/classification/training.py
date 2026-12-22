@@ -125,6 +125,8 @@ def train(
     seed: int = 42,
     augment: bool = False,
     class_weights: bool = False,
+    cosine: bool = False,
+    select: str = "damage",
 ) -> dict:
     """Train and keep the epoch with the best validation damage macro F1.
 
@@ -138,6 +140,9 @@ def train(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = DamageClassifierNet().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs) if cosine else None
+    if select not in ("damage", "mean"):
+        raise ValueError("select must be 'damage' or 'mean'")
     loaders = {
         "train": DataLoader(FingerprintDamageDataset(training, augment=augment, seed=seed),
                             batch_size, shuffle=True),
@@ -157,8 +162,13 @@ def train(
         train_metrics = _run_epoch(model, loaders["train"], optimizer, device, *weights)
         validation_metrics = _run_epoch(model, loaders["validation"], None, device)
         history.append({"epoch": epoch, "train": train_metrics, "validation": validation_metrics})
-        if validation_metrics["damage_macro_f1"] > best_score:
-            best_score = validation_metrics["damage_macro_f1"]
+        if scheduler is not None:
+            scheduler.step()
+        score = validation_metrics["damage_macro_f1"]
+        if select == "mean":  # damage and severity macro F1 equally
+            score = 0.5 * (score + validation_metrics["severity_macro_f1"])
+        if score > best_score:
+            best_score = score
             # clone(): on CPU, .cpu() returns the same tensor, so without a copy the
             # "best" state would keep changing with training and end as the last epoch.
             best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
@@ -178,7 +188,9 @@ def train(
     )
     report = {"configuration": {"seed": seed, "epochs": epochs, "batch_size": batch_size,
                                 "augment": augment, "class_weights": class_weights,
-                                "selection_metric": "validation damage_macro_f1"},
+                                "cosine": cosine,
+                                "selection_metric": ("validation mean of damage and severity macro F1"
+                                                     if select == "mean" else "validation damage_macro_f1")},
               "history": history, "test": test_metrics}
     output.with_suffix(".metrics.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
@@ -195,9 +207,13 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--augment", action="store_true", help="random flips and 90-degree rotations")
     parser.add_argument("--class-weights", action="store_true", help="inverse-frequency loss weights")
+    parser.add_argument("--cosine", action="store_true", help="cosine learning-rate schedule")
+    parser.add_argument("--select", choices=("damage", "mean"), default="damage",
+                        help="validation score for the kept epoch: damage macro F1, or its mean with severity")
     arguments = parser.parse_args()
     train(arguments.manifest, arguments.output, arguments.epochs, arguments.batch_size, arguments.seed,
-          augment=arguments.augment, class_weights=arguments.class_weights)
+          augment=arguments.augment, class_weights=arguments.class_weights,
+          cosine=arguments.cosine, select=arguments.select)
 
 
 if __name__ == "__main__":
