@@ -1,4 +1,5 @@
 """Synthetic checks of matching labels, training and inference."""
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +11,10 @@ from src.common.contracts import DamageType, Severity
 from src.features.types import ExtractionResult, FeatureSet, Minutia, MinutiaType
 from src.matching import MLMatcher
 from src.matching.training import LabeledPrint, split_prints, train_matcher
+
+
+# Training needs scikit-learn (src/matching/requirements-training.txt).
+NEEDS_SKLEARN = unittest.skipUnless(find_spec("sklearn"), "scikit-learn is not installed")
 
 
 def sample(subject, finger, clean=True, blocked=False):
@@ -30,6 +35,7 @@ def examples(subject=1):
 
 
 class MLMatchingTests(unittest.TestCase):
+    @NEEDS_SKLEARN
     def test_same_subject_different_fingers_and_held_out_scoring(self):
         report = train_matcher(examples())
         self.assertEqual((report.genuine, report.impostor, report.skipped), (2, 2, 0))
@@ -53,6 +59,7 @@ class MLMatchingTests(unittest.TestCase):
         self.assertEqual(len(set.union(*subjects)), 10)
         self.assertEqual(sum(map(len, groups)), len(records))
 
+    @NEEDS_SKLEARN
     def test_blocked_extractions_do_not_receive_scores(self):
         blocked = sample(1, "left_index", False, True)
         items = examples()
@@ -76,6 +83,7 @@ class MLMatchingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             train_matcher(items[::2])
 
+    @NEEDS_SKLEARN
     def test_zero_consensus_stays_zero(self):
         items = examples()
         model = train_matcher(items).model
@@ -84,6 +92,7 @@ class MLMatchingTests(unittest.TestCase):
         right = ExtractionResult(FeatureSet(left.features.minutiae, rows))
         self.assertEqual(model.match(left, right).similarity, 0)
 
+    @NEEDS_SKLEARN
     def test_json_roundtrip_and_schema(self):
         items = examples()
         model = train_matcher(items).model
