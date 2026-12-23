@@ -14,7 +14,7 @@ from src.app.application import create_application
 from src.app.main_window import MainWindow
 from src.app.pages.command_center import _frozen
 from src.app.state import ModuleAvailability
-from src.app.text import TEXT
+from src.app.text import SEVERITY_LABELS, TEXT
 from src.app.widgets.mask_editor import DAMAGE, MaskEditorDialog
 from src.common.contracts import DamageType, Severity
 from src.integration import Availability, save_png
@@ -259,6 +259,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(page.summary.changed, 0)
         self.assertEqual(page.method.text(), TEXT["restoration_method_blur_unrecoverable"])
         self.assertEqual(page.unchanged_note.text(), TEXT["restoration_unchanged_severe_blur"])
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.SEVERE), TEXT["method_blur_severe"])
+
+    def test_engine_selector_switches_learned_restoration(self):
+        import os
+        from src.app.pages.command_center import CommandCenter
+        from src.app.widgets.restoration_console import ENGINE_CLASSICAL, ENGINE_LEARNED
+        from src.restoration.adaptive_restorer import LEARNED_ENV, learned_available, learned_enabled
+        saved = os.environ.get(LEARNED_ENV)
+        self.addCleanup(lambda: os.environ.__setitem__(LEARNED_ENV, saved) if saved is not None
+                        else os.environ.pop(LEARNED_ENV, None))
+        engine = self.controls.engine
+        engine.setCurrentIndex(engine.findData(ENGINE_CLASSICAL))
+        self.app.processEvents()
+        self.assertFalse(learned_enabled())
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.MODERATE),
+                         TEXT["method_with_severity"].format(method=TEXT["method_blur"],
+                                                             severity=SEVERITY_LABELS["moderate"]))
+        if not learned_available():
+            self.skipTest("no learned checkpoint in models/")
+        engine.setCurrentIndex(engine.findData(ENGINE_LEARNED))
+        self.app.processEvents()
+        self.assertTrue(learned_enabled())
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.MODERATE),
+                         TEXT["method_with_severity"].format(method=TEXT["method_learned"],
+                                                             severity=SEVERITY_LABELS["moderate"]))
+        # Severe blur is never redrawn, whichever engine is chosen.
         self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.SEVERE), TEXT["method_blur_severe"])
 
     # Matching reuses the workspace result and a verified reference.

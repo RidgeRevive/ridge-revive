@@ -83,6 +83,12 @@ TEXT = MappingProxyType({
     "pending_short": "Pending",
     "manual": "MANUAL SELECTION", "damage_type": "Damage type", "severity": "Severity",
     "verification": "Verification mask", "mask_pending": "No verified region yet.",
+    "probabilities_title": "Class probabilities",
+    "probabilities_help": "Classifier probabilities for every damage type: {classes}. A close second means the label is uncertain; check it in Manual Selection.",
+    "engine": "Restoration engine",
+    "engine_learned": "Learned engine", "engine_classical": "Classical engine",
+    "engine_help": "Learned: a neural network trained on damaged and clean prints restores blur, noise and low contrast inside the damage mask. Classical: hand-tuned filters. Severe blur is never redrawn by either.",
+    "engine_unavailable": "Learned models not found: place deblur.pt or learned_restoration.pt in the models folder.",
     "mask_edit": "Edit mask", "restore_action": "Start restoration",
     "prepare_note": "The interface link for mask editing and restoration is being prepared. Damage and severity choices are for setup.",
     "texture_help": "Synthetic ridge texture · Manual selection sample",
@@ -274,6 +280,9 @@ TEXT = MappingProxyType({
     "detection_waiting": "Open an image; AI damage detection runs automatically.",
     "detection_ai": "Automatic result from the AI classifier.",
     "detection_needs_review": "Needs review: the AI could not decide this label confidently, so the whole image stays excluded. Check it and choose the label in Manual Selection.",
+    "detection_tiny_localization": ("Check this label: the AI says {damage} but found only {pixels} damaged "
+                                    "pixels. Real {damage_lower} damage usually covers hundreds; the print may be "
+                                    "clean or have another damage type. Confirm or change it in Manual Selection."),
     "detection_low_confidence": ("Low confidence ({confidence:.0%}): the AI label may be wrong. "
                                  "Check the image and confirm or change it in Manual Selection."),
     "labels_needs_review": " · needs review",
