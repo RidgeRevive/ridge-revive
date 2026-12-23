@@ -265,6 +265,7 @@ TEXT = MappingProxyType({
     "slider_title": "Before and after slider", "slider_before": "Original", "slider_after": "Restored",
     "slider_help": "Drag the handle (or use ← →) to wipe between the original on the left and the restored image on the right. Both share one pixel grid.",
     "restoration_tab_compare": "Before / after", "restoration_tab_difference": "Difference",
+    "restoration_tab_estimated": "Estimated ridges",
     "restoration_tab_exclusions": "Exclusions",
     "restoration_difference_caption": "Absolute change per pixel",
     "restoration_exclusions_caption": "Excluded from matching",
@@ -333,6 +334,8 @@ TEXT = MappingProxyType({
     "restoration_legend_damage_heatmap": "Damage heatmap from the visualization module, drawn from the localized damage mask.",
     "restoration_legend_damage_missing": "{message} The quality heatmap is not a damage detection result.",
     "restoration_legend_quality": "Ridge-clarity quality before (left) and after (right) on one color scale. This is a quality measurement, not AI damage detection.",
+    "restoration_legend_estimated": "Estimate only. These ridges are not recovered evidence and are never used for matching.",
+    "restoration_estimated_missing": "No damage mask available; an estimated ridge preview was not generated.",
     "restoration_quality_missing": "Quality heatmaps are unavailable for this result.",
     # Matching consistency.
     "matching_too_few_minutiae": ("{reason}. Too little ridge detail remains outside the excluded region "
