@@ -1,5 +1,7 @@
 """Apply one mask-aware restoration policy without changing coordinates."""
+import os
 from functools import partial
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -124,6 +126,69 @@ def _chained(members: np.ndarray, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
     return (pairs * present).any(axis=1)
 
 
+LEARNED_ENV = "RIDGEREVIVE_LEARNED_RESTORATION"
+SEVERE_BLUR_ENV = "RIDGEREVIVE_SEVERE_BLUR"
+# Tried in order; the first model that supports a damage type restores it.
+LEARNED_CHECKPOINTS = ("deblur.pt", "learned_restoration.pt")
+
+
+def load_learned_models(models_dir: Path = Path("models"), severe: str = "skip") -> list:
+    """Learned restorers found in ``models_dir``; empty without PyTorch or checkpoints."""
+    try:
+        from src.restoration.learned_deblur import LearnedDeblur
+    except ImportError:  # pragma: no cover - the module itself imports without torch
+        return []
+    models = []
+    for name in LEARNED_CHECKPOINTS:
+        path = Path(models_dir) / name
+        if path.is_file():
+            try:
+                models.append(LearnedDeblur(path, severe=severe))
+            except (RuntimeError, ValueError, OSError):
+                continue  # no PyTorch or not a usable checkpoint: keep the classical path
+    return models
+
+
+_LEARNED_CACHE: dict[tuple, list] = {}
+
+
+def _default_learned() -> list:
+    """Opt-in: set RIDGEREVIVE_LEARNED_RESTORATION=1 (and optionally
+    RIDGEREVIVE_SEVERE_BLUR=skip|exclude|trust) to use the learned models.
+    Loaded once per setting and shared by every AdaptiveRestorer."""
+    if not learned_enabled():
+        return []
+    key = (os.environ.get(SEVERE_BLUR_ENV, "skip"), str(Path("models").resolve()))
+    if key not in _LEARNED_CACHE:
+        _LEARNED_CACHE[key] = load_learned_models(severe=key[0])
+    return _LEARNED_CACHE[key]
+
+
+def learned_enabled() -> bool:
+    """Whether new AdaptiveRestorer instances use the learned models."""
+    return os.environ.get(LEARNED_ENV, "").lower() in ("1", "true", "yes")
+
+
+def set_learned_enabled(enabled: bool) -> None:
+    """Switch the learned models on or off for restorers created from now on
+    (the desktop app's engine selector). Tests leave it off by default."""
+    os.environ[LEARNED_ENV] = "1" if enabled else "0"
+
+
+def learned_available(models_dir: Path = Path("models")) -> bool:
+    """True when at least one learned checkpoint can be loaded (PyTorch and a file)."""
+    key = (os.environ.get(SEVERE_BLUR_ENV, "skip"), str(Path(models_dir).resolve()))
+    if key not in _LEARNED_CACHE:
+        _LEARNED_CACHE[key] = load_learned_models(Path(models_dir), severe=key[0])
+    return bool(_LEARNED_CACHE[key])
+
+
+def learned_model_name(request: RestorationRequest) -> str | None:
+    """File name of the learned model the default AdaptiveRestorer would use, or None."""
+    model = AdaptiveRestorer().learned_model_for(request)
+    return None if model is None else Path(getattr(model, "path", "learned model")).name
+
+
 class AdaptiveRestorer:
     """Stateless implementation of the shared Restorer protocol.
 
@@ -131,11 +196,27 @@ class AdaptiveRestorer:
     empty mask selects no pixels. Verified neighbours can supply context
     outside the write area. Background is never a matching exclusion by
     itself. Scratch and missing-region safety is enforced by the request.
+
+    ``learned`` restorers (see ``src.restoration.learned_deblur``) take over
+    the damage types they support; every other request uses the classical
+    policies. By default none are used unless RIDGEREVIVE_LEARNED_RESTORATION
+    is set, so tests and experiments stay reproducible.
     """
+
+    def __init__(self, learned: list | None = None) -> None:
+        self._learned = list(learned) if learned is not None else _default_learned()
+
+    def learned_model_for(self, request: RestorationRequest):
+        """The learned restorer that will handle ``request``, or None."""
+        takes = lambda m: m.takes(request) if hasattr(m, "takes") else m.supports(request.damage_type)
+        return next((m for m in self._learned if takes(m)), None)
 
     def restore(self, request: RestorationRequest) -> RestorationResult:
         if not isinstance(request, RestorationRequest):
             raise TypeError("Expected a RestorationRequest")
+        learned = self.learned_model_for(request)
+        if learned is not None:
+            return learned.restore(request)
         image, excluded = request.image, request.exclusion_mask
 
         def unchanged() -> RestorationResult:

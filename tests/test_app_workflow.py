@@ -14,7 +14,7 @@ from src.app.application import create_application
 from src.app.main_window import MainWindow
 from src.app.pages.command_center import _frozen
 from src.app.state import ModuleAvailability
-from src.app.text import TEXT
+from src.app.text import SEVERITY_LABELS, TEXT
 from src.app.widgets.mask_editor import DAMAGE, MaskEditorDialog
 from src.common.contracts import DamageType, Severity
 from src.integration import Availability, save_png
@@ -275,6 +275,9 @@ class WorkflowTests(unittest.TestCase):
                                       np.repeat(image[~restoration.exclusion_mask][:, None], 3, axis=1))
         page.tabs["restoration_tab_difference"].click()
         self.assertTrue(page.difference_view.isVisible())
+        page.tabs["restoration_tab_slider"].click()
+        self.assertTrue(page.slider_view.isVisible() and page.slider_view.has_images)
+        self.assertEqual(page.legend.text(), TEXT["slider_help"])
         # A new source empties the page instead of showing an old result.
         self.viewport.set_image(ridges(seed=2))
         self.app.processEvents()
@@ -294,6 +297,51 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsNone(summary.mean_change)
         self.assertEqual(summary.excluded_by_request, int(damage.sum()))
         self.assertEqual(summary.verified_after, image.size - int(damage.sum()))
+
+    def test_severe_blur_without_edits_says_ridges_are_unrecoverable(self):
+        from src.app.pages.command_center import CommandCenter
+        image = np.full((96, 96), 120, np.uint8)  # no ridge pattern left: nothing to sharpen
+        self.viewport.set_image(image)
+        self.app.processEvents()
+        self.controls.damage.setCurrentIndex(self.controls.damage.findData(DamageType.BLUR))
+        self.controls.severity.setCurrentIndex(self.controls.severity.findData(Severity.SEVERE))
+        self.app.processEvents()
+        self.viewport.exclusion_mask = _frozen(np.zeros(image.shape, bool))
+        self.controls.set_source(self.viewport.original_image, exclusion_mask=self.viewport.exclusion_mask)
+        self.page._prepare_request()
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        page = self.window.restoration_page
+        self.assertEqual(page.summary.changed, 0)
+        self.assertEqual(page.method.text(), TEXT["restoration_method_blur_unrecoverable"])
+        self.assertEqual(page.unchanged_note.text(), TEXT["restoration_unchanged_severe_blur"])
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.SEVERE), TEXT["method_blur_severe"])
+
+    def test_engine_selector_switches_learned_restoration(self):
+        import os
+        from src.app.pages.command_center import CommandCenter
+        from src.app.widgets.restoration_console import ENGINE_CLASSICAL, ENGINE_LEARNED
+        from src.restoration.adaptive_restorer import LEARNED_ENV, learned_available, learned_enabled
+        saved = os.environ.get(LEARNED_ENV)
+        self.addCleanup(lambda: os.environ.__setitem__(LEARNED_ENV, saved) if saved is not None
+                        else os.environ.pop(LEARNED_ENV, None))
+        engine = self.controls.engine
+        engine.setCurrentIndex(engine.findData(ENGINE_CLASSICAL))
+        self.app.processEvents()
+        self.assertFalse(learned_enabled())
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.MODERATE),
+                         TEXT["method_with_severity"].format(method=TEXT["method_blur"],
+                                                             severity=SEVERITY_LABELS["moderate"]))
+        if not learned_available():
+            self.skipTest("no learned checkpoint in models/")
+        engine.setCurrentIndex(engine.findData(ENGINE_LEARNED))
+        self.app.processEvents()
+        self.assertTrue(learned_enabled())
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.MODERATE),
+                         TEXT["method_with_severity"].format(method=TEXT["method_learned"],
+                                                             severity=SEVERITY_LABELS["moderate"]))
+        # Severe blur is never redrawn, whichever engine is chosen.
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.SEVERE), TEXT["method_blur_severe"])
 
     # Matching reuses the workspace result and a verified reference.
     def restore(self, image, severity=None):

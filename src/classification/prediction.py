@@ -35,6 +35,9 @@ class DamagePrediction:
     exclusion_mask: Mask
     confidence: float
     needs_review: bool = False
+    # Optional softmax output for every damage class, most probable first:
+    # ((DamageType, probability), ...). None when the classifier did not supply it.
+    probabilities: tuple | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.damage_type, DamageType):
@@ -72,6 +75,17 @@ class DamagePrediction:
                 merged = np.asarray(excluded | damage, dtype=np.bool_)
                 merged.flags.writeable = False
                 excluded = merged
+        if self.probabilities is not None:
+            pairs = []
+            for item in self.probabilities:
+                label, value = item
+                if not isinstance(label, DamageType):
+                    raise TypeError("probabilities must pair a DamageType with a value")
+                value = float(value)
+                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+                    raise ValueError("probabilities must be between 0 and 1")
+                pairs.append((label, value))
+            object.__setattr__(self, "probabilities", tuple(sorted(pairs, key=lambda pair: -pair[1])))
         object.__setattr__(self, "damage_mask", damage)
         object.__setattr__(self, "exclusion_mask", excluded)
         object.__setattr__(self, "confidence", confidence)
@@ -85,6 +99,7 @@ class DamagePrediction:
         severity: Severity,
         confidence: float,
         needs_review: bool = False,
+        probabilities: tuple | None = None,
     ) -> "DamagePrediction":
         """Build a prediction when the model has no localization head.
 
@@ -103,6 +118,7 @@ class DamagePrediction:
             np.full(shape, unsafe, dtype=np.bool_),
             confidence,
             needs_review,
+            probabilities,
         )
 
     def to_request(self, image: np.ndarray) -> RestorationRequest:

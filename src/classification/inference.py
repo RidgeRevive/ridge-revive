@@ -1,5 +1,6 @@
 """Load a trained classifier and convert its labels to the shared contract."""
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import Protocol
@@ -128,7 +129,8 @@ class TorchDamageClassifier:
                 severity_index = int(severity_logits[0, 1:].argmax()) + 1
                 severity = SEVERITY_CLASSES[severity_index]
             confidence = float(damage_probabilities[damage_index])
-        return prediction_with_localizer(
+            probabilities = tuple(zip(DAMAGE_CLASSES, damage_probabilities.cpu().numpy().tolist()))
+        prediction = prediction_with_localizer(
             image,
             damage_type,
             severity,
@@ -136,6 +138,7 @@ class TorchDamageClassifier:
             self._localizer,
             needs_review,
         )
+        return dataclasses.replace(prediction, probabilities=probabilities)
 
 
 def prediction_with_localizer(

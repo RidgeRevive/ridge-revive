@@ -15,6 +15,7 @@ from src.app.text import DAMAGE_LABELS, SEVERITY_LABELS, TEXT
 from src.app.theme import COLORS, DEPTH, LAYOUT, SPACE, TYPE, color
 from src.app.widgets.damage_samples import DamageSampleButton
 from src.app.widgets.icons import make_icon
+from src.app.widgets.probability_bars import ProbabilityBars
 from src.app.widgets.primitives import Card, SelectionCombo, action, label
 
 
@@ -34,11 +35,13 @@ class EnumSelectionCombo(SelectionCombo):
 
 
 MODE_AUTOMATIC, MODE_MANUAL = "automatic", "manual"
+ENGINE_LEARNED, ENGINE_CLASSICAL = "learned", "classical"
 DETECTION_ROWS = ("damage", "severity", "confidence", "localization", "method")
 
 
 class RestorationControls(Card):
     mode_changed = Signal(str)
+    engine_changed = Signal(str)
 
     def __init__(self, modules: ModuleAvailability | None = None):
         super().__init__(radius=LAYOUT.console_radius, surface="console")
@@ -136,6 +139,8 @@ class RestorationControls(Card):
         detection.setColumnStretch(3, 1)
         self.detection_status = label("", size=TYPE.caption, role="secondary")
         self.detection_status.setWordWrap(True)
+        self.probability_bars = ProbabilityBars()
+        self.probability_bars.hide()
         self._detection_layout = None
         outer.addWidget(self.detection_widget)
 
@@ -191,6 +196,22 @@ class RestorationControls(Card):
         self.restore_button.setMinimumSize(LAYOUT.console_action_width, LAYOUT.console_action_height)
         self.mask_button.clicked.connect(self._edit_mask)
         self.restore_button.clicked.connect(self._restore)
+        from src.restoration.adaptive_restorer import learned_available, learned_enabled
+        self.engine = SelectionCombo()
+        self.engine.setAccessibleName(TEXT["engine"])
+        self.engine.setToolTip(TEXT["engine_help"])
+        self.engine.addItem(TEXT["engine_learned"], ENGINE_LEARNED)
+        self.engine.addItem(TEXT["engine_classical"], ENGINE_CLASSICAL)
+        if not learned_available():
+            item = self.engine.model().item(0)
+            if item is not None:
+                item.setEnabled(False)
+            self.engine.setToolTip(TEXT["engine_unavailable"])
+        self.engine.setCurrentIndex(0 if learned_enabled() and learned_available() else 1)
+        self.engine.currentIndexChanged.connect(self._engine_changed)
+        # Shrinks with the header in narrow windows instead of forcing a scroll bar.
+        self.engine.setSizeAdjustPolicy(SelectionCombo.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.engine.setMinimumContentsLength(16)
         self._field_grid = QGridLayout()
         self._field_grid.setHorizontalSpacing(SPACE.md)
         self._field_grid.setVerticalSpacing(SPACE.sm)
@@ -212,6 +233,7 @@ class RestorationControls(Card):
         self.texture_note.setWordWrap(True)
         self.texture_note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         notes.addWidget(self.texture_note, 1)
+        notes.addWidget(self.engine, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(notes)
         self.damage.currentIndexChanged.connect(self._damage_changed)
         self.severity.currentIndexChanged.connect(self._selection_changed)
@@ -356,7 +378,18 @@ class RestorationControls(Card):
                 row, column, span = places[key]
                 grid.addWidget(self._detection_captions[key], row, column)
                 grid.addWidget(self.detection_values[key], row, column + 1, 1, span)
-        grid.addWidget(self.detection_status, 3 if automatic else 1, 0, 1, 4)
+        grid.removeWidget(self.probability_bars)
+        if automatic:
+            # The AI's alternatives sit right under its labels; manual mode has none.
+            grid.addWidget(self.probability_bars, 3, 0, 1, 4)
+        else:
+            self.probability_bars.hide()
+        grid.addWidget(self.detection_status, 4 if automatic else 1, 0, 1, 4)
+
+    def set_probabilities(self, probabilities) -> None:
+        """Show the classifier's per-class probabilities (Automatic Detection only)."""
+        shown = probabilities if self._mode == MODE_AUTOMATIC else None
+        self.probability_bars.set_probabilities(shown)
 
     def set_detection(self, values: dict[str, str], status: str, *, warning: bool = False,
                       changed: bool = False) -> None:
@@ -385,6 +418,16 @@ class RestorationControls(Card):
             selected = member == self.damage.currentData()
             button.setChecked(selected)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if selected else Qt.FocusPolicy.ClickFocus)
+        self._selection_changed()
+
+    @property
+    def engine_name(self) -> str:
+        return self.engine.currentData()
+
+    def _engine_changed(self) -> None:
+        from src.restoration.adaptive_restorer import set_learned_enabled
+        set_learned_enabled(self.engine.currentData() == ENGINE_LEARNED)
+        self.engine_changed.emit(self.engine.currentData())
         self._selection_changed()
 
     def _selection_changed(self) -> None:
