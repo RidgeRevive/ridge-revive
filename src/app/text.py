@@ -83,6 +83,12 @@ TEXT = MappingProxyType({
     "pending_short": "Pending",
     "manual": "MANUAL SELECTION", "damage_type": "Damage type", "severity": "Severity",
     "verification": "Verification mask", "mask_pending": "No verified region yet.",
+    "probabilities_title": "Class probabilities",
+    "probabilities_help": "Classifier probabilities for every damage type: {classes}. A close second means the label is uncertain; check it in Manual Selection.",
+    "engine": "Restoration engine",
+    "engine_learned": "Learned engine", "engine_classical": "Classical engine",
+    "engine_help": "Learned: a neural network trained on damaged and clean prints restores blur, noise and low contrast inside the damage mask. Classical: hand-tuned filters. Severe blur is never redrawn by either.",
+    "engine_unavailable": "Learned models not found: place deblur.pt or learned_restoration.pt in the models folder.",
     "mask_edit": "Edit mask", "restore_action": "Start restoration",
     "prepare_note": "The interface link for mask editing and restoration is being prepared. Damage and severity choices are for setup.",
     "texture_help": "Synthetic ridge texture · Manual selection sample",
@@ -126,6 +132,7 @@ TEXT = MappingProxyType({
     "mask_summary": "Verified {verified} / {total} px · Damage {damage} px",
     "mask_saved": "Verification mask updated.",
     "mask_damage_needed": "Paint the damaged region in the mask editor for this damage type.",
+    "mask_damage_recommended": "Tip: paint the damaged region with Edit mask. Without it the restorer judges the whole print and may leave every pixel unchanged.",
     "restoration_running": "Restoration and quality analysis are running…",
     "restoration_done": "Restoration finished. Use Compare or Export PDF to review it.",
     "restoration_failed": "Restoration failed: {message}",
@@ -215,6 +222,7 @@ TEXT = MappingProxyType({
     "matching_model_failed": "The ML model could not be loaded ({message}); use Classical Matching or replace models/logistic.json.",
     "matching_metric_decision": "ML decision",
     "matching_decision_match": "Match", "matching_decision_no_match": "No Match",
+    "matching_decision_weak": "Match (weak: {pairs} pairs)",
     "matching_decision_insufficient": "Insufficient Data",
     "matching_decision_no_threshold": "Score only",
     "matching_help_ml": "ML-based matcher: a logistic regression model scores geometrically verified minutia pairs from 0 to 100; the decision is Match when the score reaches the model's stored threshold. Only verified pixels take part. Insufficient Data means the comparison could not be scored. Scores are uncalibrated and were validated on synthetic data only; compare the original and the restored result against the same reference.",
@@ -228,6 +236,7 @@ TEXT = MappingProxyType({
     "restoration_summary_title": "Restoration summary",
     "restoration_method": "Method",
     "restoration_method_clean": "Clean: no pixels are edited.",
+    "restoration_method_learned": "Learned model ({model}): a neural network trained on damaged and clean prints corrects the damaged pixels only; pixels outside the damage mask keep their values.",
     "restoration_method_noise": "Noise: detected impulse noise is removed first, then verified ridge pixels are smoothed only where the estimated noise risk clearly drops. Severity caps the strongest smoother.",
     "restoration_method_blur": "Blur: the ridge band is amplified where the pattern supports it, up to the print's own ink–paper range or a normal ridge amplitude; where noise remains, Gabor smoothing is used instead. Severity sets the strength.",
     "restoration_method_low_contrast": "Low contrast: one tone curve from robust percentiles of the verified pixels stretches the range. Severity sets the strength from one third to full, and the correction fades out as the spread nears normal.",
@@ -240,6 +249,11 @@ TEXT = MappingProxyType({
     "restoration_excluded_by_request": "Excluded by the request",
     "restoration_added_exclusions": "Newly excluded by the restorer",
     "restoration_verified_after": "Verified after",
+    "restoration_method_blur_unrecoverable": ("Severe blur: no ridge pattern is left in the damaged area, so there is "
+                                              "nothing to sharpen and the pixels were left unchanged. Ridges cannot be "
+                                              "recovered from this image; recapture the finger if possible."),
+    "restoration_unchanged_severe_blur": ("No pixel changed because the blurred area holds no ridge detail to recover. "
+                                          "Matching relies on the sharp parts of the print only."),
     "restoration_unchanged": "This restoration left every pixel unchanged. That is expected for clean, scratched and missing areas, or when no verified pixel needed correction.",
     "restoration_export": "Export PDF ▾", "restoration_again": "Back to workspace",
     "restoration_tab_compare": "Before / after", "restoration_tab_difference": "Difference",
@@ -266,6 +280,11 @@ TEXT = MappingProxyType({
     "detection_waiting": "Open an image; AI damage detection runs automatically.",
     "detection_ai": "Automatic result from the AI classifier.",
     "detection_needs_review": "Needs review: the AI could not decide this label confidently, so the whole image stays excluded. Check it and choose the label in Manual Selection.",
+    "detection_tiny_localization": ("Check this label: the AI says {damage} but found only {pixels} damaged "
+                                    "pixels. Real {damage_lower} damage usually covers hundreds; the print may be "
+                                    "clean or have another damage type. Confirm or change it in Manual Selection."),
+    "detection_low_confidence": ("Low confidence ({confidence:.0%}): the AI label may be wrong. "
+                                 "Check the image and confirm or change it in Manual Selection."),
     "labels_needs_review": " · needs review",
     "detection_overridden": "Changed by user. AI predicted {damage} · {severity}; your manual choice will be used.",
     "detection_switch_manual": "Switch to Manual Selection to continue.",
@@ -282,6 +301,8 @@ TEXT = MappingProxyType({
     "classification_unavailable_activity": "Automatic damage detection is unavailable. {message}",
     "method_noise": "Noise suppression", "method_contrast": "Contrast stretch",
     "method_blur": "Ridge-band sharpening", "method_none_clean": "No pixel edits (clean)",
+    "method_learned": "Learned model",
+    "method_blur_severe": "Ridge-band sharpening · Severe (ridges may be unrecoverable)",
     "method_none_exclude": "No pixel edits · damaged area excluded",
     "method_with_severity": "{method} · {severity}",
     "labels_automatic": "AI labels: {damage} · {severity} ({confidence} confidence)",
@@ -306,6 +327,8 @@ TEXT = MappingProxyType({
     "restoration_legend_quality": "Ridge-clarity quality before (left) and after (right) on one color scale. This is a quality measurement, not AI damage detection.",
     "restoration_quality_missing": "Quality heatmaps are unavailable for this result.",
     # Matching consistency.
+    "matching_too_few_minutiae": ("{reason}. Too little ridge detail remains outside the excluded region "
+                                  "to compare this print; recapture the finger if possible."),
     "matching_blocked": "Matching is blocked for this result: {message}",
     "matching_coverage_line": "Verified coverage · probe {probe} · reference {reference}",
     "matching_coverage_line_pending": "Verified coverage · probe {probe} · reference —",

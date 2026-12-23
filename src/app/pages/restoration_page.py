@@ -21,7 +21,7 @@ from src.app.pages.quality_page import HeatmapView
 from src.app.text import TEXT
 from src.app.theme import COLORS, LAYOUT, SPACE, TYPE
 from src.app.widgets.primitives import Card, action, label
-from src.common.contracts import RestorationResult
+from src.common.contracts import DamageType, RestorationResult, Severity
 
 # Overlay inks for the exclusions view (RGB).
 REQUEST_EXCLUDED = (96, 116, 160)
@@ -289,7 +289,19 @@ class RestorationPage(QWidget):
         request = restoration.request
         summary = self.summary = summarize(restoration)
         self.labels_note.setText(label_summary(result))
-        self.method.setText(TEXT["restoration_method_" + request.damage_type.value])
+        try:
+            from src.restoration.adaptive_restorer import learned_model_name
+            learned = learned_model_name(request)
+        except Exception:
+            learned = None
+        unrecoverable = (not learned and summary.changed == 0 and request.damage_type == DamageType.BLUR
+                         and request.severity == Severity.SEVERE)
+        if learned:
+            self.method.setText(TEXT["restoration_method_learned"].format(model=learned))
+        elif unrecoverable:
+            self.method.setText(TEXT["restoration_method_blur_unrecoverable"])
+        else:
+            self.method.setText(TEXT["restoration_method_" + request.damage_type.value])
 
         def share(count: int) -> str:
             return f"{count:,} ({count/summary.total*100:.1f}%)"
@@ -302,7 +314,8 @@ class RestorationPage(QWidget):
         self.values["excluded_by_request"].setText(share(summary.excluded_by_request))
         self.values["added_exclusions"].setText(share(summary.added_exclusions))
         self.values["verified_after"].setText(share(summary.verified_after))
-        self.unchanged_note.setText("" if summary.changed else TEXT["restoration_unchanged"])
+        self.unchanged_note.setText("" if summary.changed else TEXT["restoration_unchanged_severe_blur"
+                                                                     if unrecoverable else "restoration_unchanged"])
         self.unchanged_note.setVisible(not summary.changed)
 
         self.original_view.set_overlay(_rgb(request.image))

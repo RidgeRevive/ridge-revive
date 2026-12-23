@@ -266,6 +266,62 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertNotEqual(self.controls.detection_status.text(), TEXT["detection_needs_review"])
 
+    def test_class_probabilities_are_shown_most_probable_first(self):
+        probabilities = ((DamageType.SCRATCH, .3), (DamageType.BLUR, .58), (DamageType.NOISE, .07),
+                         (DamageType.CLEAN, .03), (DamageType.LOW_CONTRAST, .01),
+                         (DamageType.PARTIAL_MISSING, .01))
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .58,
+                                                             probabilities=probabilities))
+        self.load(ridges())
+        bars = self.controls.probability_bars
+        self.assertTrue(bars.isVisible())
+        self.assertEqual([name for name, _ in bars.items[:3]],
+                         [DAMAGE_LABELS[v] for v in ("blur", "scratch", "noise")])
+        self.assertAlmostEqual(bars.items[0][1], .58)
+        self.assertIn("58%", bars.toolTip())
+        # Manual Selection has no AI alternatives to show.
+        self.controls.set_mode(MODE_MANUAL)
+        self.app.processEvents()
+        self.assertFalse(bars.isVisible())
+
+    def test_prediction_without_probabilities_shows_no_bars(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .9))
+        self.load(ridges())
+        self.assertFalse(self.controls.probability_bars.isVisible())
+
+    def test_scratch_with_almost_no_localized_pixels_asks_for_a_check(self):
+        def tiny(image):
+            damage = np.zeros(image.shape, bool)
+            damage[10, 10:30] = True  # 20 pixels
+            return DamagePrediction(DamageType.SCRATCH, Severity.MODERATE, damage,
+                                    np.zeros(image.shape, bool), .75)
+        self.open(tiny)
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(), TEXT["detection_tiny_localization"].format(
+            damage=DAMAGE_LABELS["scratch"], damage_lower=DAMAGE_LABELS["scratch"].lower(), pixels=20))
+
+    def test_scratch_with_a_real_localized_area_is_not_flagged(self):
+        def real(image):
+            damage = np.zeros(image.shape, bool)
+            damage[40:50, :] = True
+            return DamagePrediction(DamageType.SCRATCH, Severity.MODERATE, damage,
+                                    np.zeros(image.shape, bool), .75)
+        self.open(real)
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(), TEXT["detection_ai"])
+
+    def test_low_confidence_label_warns_but_stays_usable(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .44))
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(),
+                         TEXT["detection_low_confidence"].format(confidence=.44))
+        self.assertEqual(self.detection("damage"), DAMAGE_LABELS[DamageType.BLUR.value])
+
+    def test_confident_label_shows_plain_ai_status(self):
+        self.open(lambda image: DamagePrediction.unlocalized(image.shape, DamageType.BLUR, Severity.MILD, .5))
+        self.load(ridges())
+        self.assertEqual(self.controls.detection_status.text(), TEXT["detection_ai"])
+
     def test_localized_damage_is_shown_separately_from_exclusions(self):
         def localized(image):
             damage = np.zeros(image.shape, bool)

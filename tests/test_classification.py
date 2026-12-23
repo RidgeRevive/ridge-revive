@@ -248,3 +248,20 @@ class ConfidenceGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PredictionProbabilityTests(unittest.TestCase):
+    def test_probabilities_are_sorted_and_validated(self):
+        from src.classification.prediction import DamagePrediction
+        from src.common.contracts import DamageType, Severity
+        p = DamagePrediction.unlocalized((4, 4), DamageType.BLUR, Severity.MILD, .6)
+        self.assertIsNone(p.probabilities)
+        import dataclasses
+        p = dataclasses.replace(p, probabilities=((DamageType.NOISE, .1), (DamageType.BLUR, .6),
+                                                  (DamageType.CLEAN, .3)))
+        self.assertEqual([label for label, _ in p.probabilities],
+                         [DamageType.BLUR, DamageType.CLEAN, DamageType.NOISE])
+        with self.assertRaises(ValueError):
+            dataclasses.replace(p, probabilities=((DamageType.BLUR, 1.5),))
+        with self.assertRaises(TypeError):
+            dataclasses.replace(p, probabilities=(("blur", .5),))

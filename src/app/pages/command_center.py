@@ -26,6 +26,22 @@ from src.integration.models import (
     Availability, ClassificationSource, IntegrationError, IntegrationResult, StageStatus,
 )
 
+# Chosen on validation subjects: flagging labels below 0.5 caught 198 of 202 errors,
+# and labels at or above it were right 99% of the time.
+LOW_CONFIDENCE = 0.5
+# A scratch or missing label whose localizer finds fewer pixels than this is
+# usually wrong. Chosen on validation subjects: it flagged 32 of the 34 wrong
+# scratch/missing labels and 11 of the 241 right ones; on test subjects 68 of 72
+# wrong and 15 right ones.
+TINY_LOCALIZATION_PIXELS = 50
+
+
+def _tiny_localization(prediction) -> bool:
+    """True when the AI names scratch/missing damage but localizes almost none of it."""
+    mask = getattr(prediction, "damage_mask", None)
+    return (prediction.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
+            and mask is not None and int(mask.sum()) < TINY_LOCALIZATION_PIXELS)
+
 
 def _frozen(mask: np.ndarray) -> np.ndarray:
     """Read-only boolean snapshot, matching the shared contracts' arrays."""
@@ -190,6 +206,7 @@ class CommandCenter(QWidget):
             self.controls.bind_actions(mask_editor=self.edit_mask, restoration=self._start_restoration)
         self.controls.damage.currentIndexChanged.connect(self._prepare_request)
         self.controls.severity.currentIndexChanged.connect(self._prepare_request)
+        self.controls.engine_changed.connect(self._engine_changed)
         self.controls.mode_changed.connect(self._mode_changed)
         self._initial_mode()
         activity = QHBoxLayout()
@@ -443,6 +460,13 @@ class CommandCenter(QWidget):
         self._prepared = (request, source, prediction)
         if damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING) and request.damage_mask is None:
             self.controls.note.setText(TEXT["mask_damage_needed"])
+        elif damage in (DamageType.NOISE, DamageType.LOW_CONTRAST) and request.damage_mask is None:
+            self.controls.note.setText(TEXT["mask_damage_recommended"])
+        self._refresh_detection()
+
+    def _engine_changed(self, _engine: str) -> None:
+        """A new engine applies to the next restoration; show the method it will use."""
+        self._prepare_request()
         self._refresh_detection()
 
     @staticmethod
@@ -450,11 +474,20 @@ class CommandCenter(QWidget):
         """Ask the restoration module which policy it would run for these labels."""
         probe = RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
         try:
+            from src.restoration.adaptive_restorer import learned_model_name
+            if learned_model_name(probe) is not None:
+                return TEXT["method_with_severity"].format(method=TEXT["method_learned"],
+                                                           severity=SEVERITY_LABELS[severity.value])
+        except Exception:
+            pass
+        try:
             plan = describe_restoration(probe)
         except Exception:
             return "—"
         if not plan.edits_pixels:
             return TEXT["method_none_clean" if damage == DamageType.CLEAN else "method_none_exclude"]
+        if damage == DamageType.BLUR and severity == Severity.SEVERE:
+            return TEXT["method_blur_severe"]
         method = TEXT.get("method_" + plan.method, plan.method.replace("_", " ").capitalize())
         return TEXT["method_with_severity"].format(method=method, severity=SEVERITY_LABELS[severity.value])
 
@@ -471,6 +504,8 @@ class CommandCenter(QWidget):
     def _refresh_detection(self) -> None:
         """Show the AI or manual labels actually used; never invent a prediction."""
         controls = self.controls
+        prediction = None if self.classification_running else self.prediction
+        controls.set_probabilities(getattr(prediction, "probabilities", None))
         damage, severity = controls.damage.currentData(), controls.severity.currentData()
         loaded = self.viewport_panel.viewport.image_loaded
         values = {}
@@ -514,6 +549,14 @@ class CommandCenter(QWidget):
                           localization=self._localization_text(prediction.damage_type, prediction.damage_mask))
             if getattr(prediction, "needs_review", False):
                 controls.set_detection(values, TEXT["detection_needs_review"], warning=True)
+            elif _tiny_localization(prediction):
+                controls.set_detection(values, TEXT["detection_tiny_localization"].format(
+                    damage=DAMAGE_LABELS[prediction.damage_type.value],
+                    damage_lower=DAMAGE_LABELS[prediction.damage_type.value].lower(),
+                    pixels=int(prediction.damage_mask.sum())), warning=True)
+            elif prediction.confidence < LOW_CONFIDENCE:
+                controls.set_detection(values, TEXT["detection_low_confidence"].format(
+                    confidence=prediction.confidence), warning=True)
             else:
                 controls.set_detection(values, TEXT["detection_ai"])
 
