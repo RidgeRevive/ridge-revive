@@ -158,7 +158,7 @@ class MotionTests(unittest.TestCase):
                 QTest.keyClick(navigation.hub, key)
                 self.assertTrue(navigation.hub.hasFocus())
                 self.assertFalse(any(button.hasFocus() for button in navigation.buttons.values()))
-        QTest.keyClick(navigation.buttons["settings"], Qt.Key.Key_Return)
+        QTest.keyClick(navigation.buttons["about"], Qt.Key.Key_Return)
         self.assertEqual(requested.count(), 0)
         self.assertTrue(navigation.is_expanded)
         self.window.clock.set_reduced(True)

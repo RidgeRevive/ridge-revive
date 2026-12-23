@@ -116,6 +116,7 @@ def damage_overlay(image: np.ndarray, damage_mask: np.ndarray) -> np.ndarray:
 
 class RestorationPage(QWidget):
     workspace_requested = Signal()
+    next_requested = Signal()
     export_requested = Signal(str)
 
     def __init__(self, parent=None):
@@ -217,6 +218,10 @@ class RestorationPage(QWidget):
         self.again_button = action(TEXT["restoration_again"])
         self.again_button.clicked.connect(self.workspace_requested)
         side.addWidget(self.again_button)
+        self.next_button = action(TEXT["next_quality"], primary=True)
+        self.next_button.clicked.connect(self.next_requested)
+        self.next_button.hide()
+        side.addWidget(self.next_button)
         content.addWidget(self.summary_card)
 
         self.view_card = Card()

@@ -1,4 +1,4 @@
-"""Shared light-surface design tokens for Qt and vector painters."""
+"""Shared evidence-board design tokens for Qt and vector painters."""
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -44,6 +44,28 @@ class ColorTokens:
     rail_bottom: str = "#1D3F86"
     glow_cyan: str = "#7FE3F7"
     glow_violet: str = "#C9B2FF"
+    # Evidence-board stage behind the pages and the pinned paper notes on it.
+    stage: str = "#13245B"
+    stage_deep: str = "#0B1742"
+    stage_glow: str = "#1E3A86"
+    grid_line: str = "#FFFFFF"
+    on_stage: str = "#F2F5FF"
+    on_stage_muted: str = "#AFC0E8"
+    brand_cyan: str = "#22B8E6"
+    cursor: str = "#F4C430"
+    tape: str = "#F4C430"
+    tape_ink: str = "#101A3A"
+    note_top: str = "#F8F9FE"
+    note_bottom: str = "#E8EBF8"
+    note_tape: str = "#C3C9EC"
+    note_shadow: str = "#030A26"
+    glass: str = "#172C6A"
+    glass_hover: str = "#213C86"
+    glass_pressed: str = "#2A4A9C"
+    frame_blue: str = "#4F86EE"
+    frame_violet: str = "#9A6BEA"
+    frame_soft_blue: str = "#A9C1F2"
+    frame_soft_violet: str = "#C9B5F3"
 
 
 @dataclass(frozen=True)
@@ -54,9 +76,12 @@ class TypeTokens:
     subheading: int = 18
     heading: int = 28
     wordmark: int = 26
+    stage_title: int = 34
     micro: int = 10
     families: tuple[str, ...] = ("Segoe UI", "Segoe UI Variable", "Arial")
     mono_families: tuple[str, ...] = ("Consolas", "Cascadia Code", "Courier New")
+    display_families: tuple[str, ...] = ("Bahnschrift", "Oswald", "Arial Narrow", "Segoe UI")
+    typewriter_families: tuple[str, ...] = ("Courier New", "Consolas")
 
 
 @dataclass(frozen=True)
@@ -116,7 +141,6 @@ class LayoutTokens:
     navigation_compact_expanded_width: int = 264
     navigation_transition_ms: int = 200
     navigation_spin_ms: int = 220
-    navigation_step_degrees: int = 30
     navigation_inner_radius: int = 86
     navigation_ring_width: int = 14
     navigation_segment_gap: float = 2.0
@@ -137,8 +161,12 @@ class DepthTokens:
     shadow_layer_alpha: int = 5
     contact_alpha: int = 18
     inner_rim_inset: float = 1.5
-    background_fingerprint_opacity: float = .46
-    background_static_opacity: float = .32
+    background_fingerprint_opacity: float = .62
+    background_static_opacity: float = .40
+    grid_spacing: int = 44
+    grid_alpha: int = 13
+    note_radius: int = 4
+    note_shadow_alpha: int = 26
 
 
 COLORS = ColorTokens()
@@ -164,11 +192,39 @@ def font(size: int = TYPE.body, *, bold: bool = False, mono: bool = False,
     return result
 
 
+def display_font(size: int, *, tracking: float = 0.0) -> QFont:
+    """Condensed bold caps for the evidence-board brand and intro."""
+    result = QFont()
+    result.setFamilies(list(TYPE.display_families))
+    result.setPixelSize(size)
+    result.setWeight(QFont.Weight.Bold)
+    result.setStretch(QFont.Stretch.SemiCondensed)
+    result.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, tracking)
+    return result
+
+
+def typewriter_font(size: int, *, tracking: float = 0.0) -> QFont:
+    result = QFont()
+    result.setFamilies(list(TYPE.typewriter_families))
+    result.setPixelSize(size)
+    result.setWeight(QFont.Weight.Bold)
+    result.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, tracking)
+    return result
+
+
+def frame_gradient(first: str, last: str) -> str:
+    """A diagonal blue-to-violet frame for controls, as a style-sheet brush."""
+    return f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {first}, stop:1 {last})"
+
+
 def stylesheet() -> str:
     c = COLORS
+    frame = frame_gradient(c.frame_blue, c.frame_violet)
+    soft = frame_gradient(c.frame_soft_blue, c.frame_soft_violet)
+    strong = frame_gradient(c.blue, c.violet)
     return f"""
     QWidget {{ color: {c.text}; }}
-    QMainWindow, QWidget#ApplicationRoot {{ background: {c.background}; }}
+    QMainWindow, QWidget#ApplicationRoot {{ background: {c.stage}; }}
     QLabel {{ background: transparent; border: none; }}
     QLabel[role="secondary"] {{ color: {c.text_secondary}; }}
     QLabel[role="muted"] {{ color: {c.muted}; }}
@@ -177,43 +233,47 @@ def stylesheet() -> str:
     QLabel[role="brand"] {{ color: {c.blue}; }}
     QFrame#Card, QFrame#Header {{ background: transparent; border: none; }}
     QFrame#Divider {{ background: {c.border}; border: none; }}
+    QFrame#Header QFrame#Divider {{ background: rgba(255, 255, 255, 40); }}
+    QFrame#Header QLabel[role="secondary"] {{ color: {c.on_stage_muted}; }}
+    QFrame#Header QLabel[role="error"] {{ color: #FF9DAE; }}
+    QFrame#Header QCheckBox {{ color: {c.on_stage}; }}
     QFrame#ModuleNotice {{ background: {c.canvas}; border: 1px solid {c.border};
         border-radius: {LAYOUT.control_radius}px; }}
     QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {c.panel_top}, stop:1 {c.secondary}); border: 1px solid {c.surface_border};
+        stop:0 {c.panel_top}, stop:1 {c.secondary}); border: 1px solid {frame};
         border-radius: {LAYOUT.control_radius}px; padding: 10px {SPACE.lg}px; font-weight: 600; }}
     QPushButton[primary="true"] {{ color: {c.on_primary};
         background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {c.blue}, stop:1 {c.violet});
         border-color: {c.blue}; }}
-    QPushButton:enabled:hover {{ border-color: {c.blue}; background: {c.hover_surface}; }}
+    QPushButton:enabled:hover {{ border-color: {strong}; background: {c.hover_surface}; }}
     QPushButton[primary="true"]:enabled:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
         stop:0 {c.primary_hover}, stop:1 {c.violet}); }}
     QPushButton:enabled:pressed {{ background: {c.pressed}; }}
     QPushButton[primary="true"]:enabled:pressed {{ background: {c.focus}; }}
-    QPushButton:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {c.border}; }}
+    QPushButton:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {soft}; }}
     QPushButton:enabled:focus {{ border: {LAYOUT.focus_width}px solid {c.focus}; padding: 9px {SPACE.lg-1}px; }}
     QPushButton[control="header-open"] {{ color: {c.text};
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c.panel_top}, stop:1 {c.canvas});
-        border-color: {c.focus}; padding: 8px 14px; }}
-    QPushButton[control="header-open"]:enabled:hover {{ background: {c.hover_surface}; border-color: {c.blue}; }}
+        border-color: {frame}; padding: 8px 14px; }}
+    QPushButton[control="header-open"]:enabled:hover {{ background: {c.hover_surface}; border-color: {strong}; }}
     QPushButton[control="header-open"]:enabled:pressed {{ background: {c.pressed}; }}
     QPushButton[control="header-open"]:enabled:focus {{ border: {LAYOUT.focus_width}px solid {c.focus}; padding: 7px 13px; }}
     QPushButton[control="header-open"]:disabled {{ color: {c.disabled}; background: {c.disabled_surface};
-        border-color: {c.border}; }}
+        border-color: {soft}; }}
     QToolButton[control="viewer"] {{ color: {c.text};
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c.panel_top}, stop:1 {c.secondary});
-        border: 1px solid {c.border}; border-radius: {LAYOUT.control_radius}px; padding: 4px 8px; }}
-    QToolButton[control="viewer"]:enabled:hover {{ background: {c.hover_surface}; border-color: {c.blue}; }}
-    QToolButton[control="viewer"]:enabled:checked {{ color: {c.blue}; background: {c.secondary}; border-color: {c.blue}; }}
+        border: 1px solid {frame}; border-radius: {LAYOUT.control_radius}px; padding: 4px 8px; }}
+    QToolButton[control="viewer"]:enabled:hover {{ background: {c.hover_surface}; border-color: {strong}; }}
+    QToolButton[control="viewer"]:enabled:checked {{ color: {c.blue}; background: {c.secondary}; border-color: {strong}; }}
     QToolButton[control="viewer"]:enabled:pressed {{ background: {c.pressed}; border-color: {c.focus}; }}
     QToolButton[control="viewer"]:enabled:focus {{ border: {LAYOUT.focus_width}px solid {c.focus}; padding: 3px 7px; }}
-    QToolButton[control="viewer"]:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {c.border}; }}
+    QToolButton[control="viewer"]:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {soft}; }}
     QComboBox {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {c.panel_top}, stop:1 {c.canvas}); border: 1px solid {c.surface_border}; border-radius: {LAYOUT.control_radius}px;
+        stop:0 {c.panel_top}, stop:1 {c.canvas}); border: 1px solid {frame}; border-radius: {LAYOUT.control_radius}px;
         min-height: 30px; padding: 2px 10px; }}
-    QComboBox:enabled:hover {{ border-color: {c.blue}; }}
+    QComboBox:enabled:hover {{ border-color: {strong}; }}
     QComboBox:enabled:focus {{ border: {LAYOUT.focus_width}px solid {c.focus}; padding: 1px 9px; }}
-    QComboBox:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {c.border}; }}
+    QComboBox:disabled {{ color: {c.disabled}; background: {c.disabled_surface}; border-color: {soft}; }}
     QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox::down-arrow {{ image: none; }}
     QComboBox QAbstractItemView {{ background: {c.panel}; color: {c.text};

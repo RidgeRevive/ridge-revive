@@ -215,6 +215,7 @@ class HeatmapLegend(QWidget):
 
 class QualityPage(QWidget):
     workspace_requested = Signal()
+    next_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -326,6 +327,10 @@ class QualityPage(QWidget):
         back = action(TEXT["quality_back"])
         back.clicked.connect(self.workspace_requested)
         metrics.addWidget(back)
+        self.next_button = action(TEXT["next_matching"], primary=True)
+        self.next_button.clicked.connect(self.next_requested)
+        self.next_button.hide()
+        metrics.addWidget(self.next_button)
         content.addWidget(self.metrics_card)
 
         self.heatmap_card = Card()

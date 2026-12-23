@@ -190,7 +190,7 @@ class ApplicationTests(unittest.TestCase):
 
     def test_only_available_destinations_enabled(self):
         self.assertEqual(set(self.window.page_registry),
-                         {"workspace", "restoration", "quality", "settings", "about"})
+                         {"workspace", "restoration", "quality", "about"})
         # Restoration and quality have working backends in this window; feature
         # extraction and the matcher are not supplied, so matching stays locked.
         for key, button in self.window.navigation.buttons.items():
@@ -219,7 +219,7 @@ class ApplicationTests(unittest.TestCase):
                 window.deleteLater()
 
     def test_connected_sections_open_their_pages(self):
-        self.window.navigation.buttons["settings"].click()
+        self.window.navigation.buttons["about"].click()
         self.window.navigation.buttons["restoration"].click()
         self.app.processEvents()
         # Restoration is its own results page, not a second name for the workspace.
@@ -245,10 +245,15 @@ class ApplicationTests(unittest.TestCase):
         self.window.quality_page.empty_button.click()
         self.assertIs(self.window.pages.currentWidget(), self.window.workspace_scroll)
 
-    def test_navigation_to_settings(self):
-        self.window.navigation.buttons["settings"].click()
-        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["settings"])
-        self.assertEqual(self.window.header.title.text(), TEXT["settings"])
+    def test_settings_section_is_removed(self):
+        self.assertNotIn("settings", self.window.navigation.buttons)
+        self.assertNotIn("settings", self.window.page_registry)
+
+    def test_about_page_summarizes_the_project(self):
+        self.window.navigation.buttons["about"].click()
+        texts = {widget.text() for widget in self.window.page_registry["about"].findChildren(QLabel)}
+        for key in ("about_intro", "about_capability_list", "about_approach_text"):
+            self.assertIn(TEXT[key], texts)
 
     def test_navigation_to_about(self):
         self.window.navigation.buttons["about"].click()
@@ -312,8 +317,8 @@ class ApplicationTests(unittest.TestCase):
                 self.assertEqual(self.viewport.empty_actions.indexOf(button), -1)
                 self.assertEqual(self.panel.header.indexOf(button), -1)
 
-    def test_header_open_from_settings_returns_to_workspace(self):
-        self.window._select_page("settings")
+    def test_header_open_from_about_returns_to_workspace(self):
+        self.window._select_page("about")
         self.window.navigation.set_expanded(True)
         with patch.object(self.panel, "choose_image") as choose_image:
             self.panel.load_button.click()
@@ -566,15 +571,14 @@ class ApplicationTests(unittest.TestCase):
     def test_navigation_preserves_loaded_image(self):
         path, expected = self.fixture()
         self.load(path)
-        self.window._select_page("settings")
+        self.window._select_page("about")
         self.window._select_page("workspace")
         np.testing.assert_array_equal(self.viewport.original_image, expected)
 
     def test_reduced_motion_controls_synchronize(self):
         self.window.header.reduced_motion.setChecked(True)
-        self.assertTrue(self.window.settings_motion.isChecked())
         self.assertFalse(self.window.clock.timer.isActive())
-        self.window.settings_motion.setChecked(False)
+        self.window.clock.set_reduced(False)
         self.assertFalse(self.window.header.reduced_motion.isChecked())
         self.assertTrue(self.window.clock.timer.isActive())
 
