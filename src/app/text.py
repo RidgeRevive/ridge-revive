@@ -243,6 +243,11 @@ TEXT = MappingProxyType({
     "restoration_excluded_by_request": "Excluded by the request",
     "restoration_added_exclusions": "Newly excluded by the restorer",
     "restoration_verified_after": "Verified after",
+    "restoration_method_blur_unrecoverable": ("Severe blur: no ridge pattern is left in the damaged area, so there is "
+                                              "nothing to sharpen and the pixels were left unchanged. Ridges cannot be "
+                                              "recovered from this image; recapture the finger if possible."),
+    "restoration_unchanged_severe_blur": ("No pixel changed because the blurred area holds no ridge detail to recover. "
+                                          "Matching relies on the sharp parts of the print only."),
     "restoration_unchanged": "This restoration left every pixel unchanged. That is expected for clean, scratched and missing areas, or when no verified pixel needed correction.",
     "restoration_export": "Export PDF ▾", "restoration_again": "Back to workspace",
     "restoration_tab_compare": "Before / after", "restoration_tab_difference": "Difference",
@@ -288,6 +293,7 @@ TEXT = MappingProxyType({
     "method_noise": "Noise suppression", "method_contrast": "Contrast stretch",
     "method_blur": "Ridge-band sharpening", "method_none_clean": "No pixel edits (clean)",
     "method_learned": "Learned model",
+    "method_blur_severe": "Ridge-band sharpening · Severe (ridges may be unrecoverable)",
     "method_none_exclude": "No pixel edits · damaged area excluded",
     "method_with_severity": "{method} · {severity}",
     "labels_automatic": "AI labels: {damage} · {severity} ({confidence} confidence)",

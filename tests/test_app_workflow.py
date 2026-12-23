@@ -242,6 +242,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(summary.excluded_by_request, int(damage.sum()))
         self.assertEqual(summary.verified_after, image.size - int(damage.sum()))
 
+    def test_severe_blur_without_edits_says_ridges_are_unrecoverable(self):
+        from src.app.pages.command_center import CommandCenter
+        image = np.full((96, 96), 120, np.uint8)  # no ridge pattern left: nothing to sharpen
+        self.viewport.set_image(image)
+        self.app.processEvents()
+        self.controls.damage.setCurrentIndex(self.controls.damage.findData(DamageType.BLUR))
+        self.controls.severity.setCurrentIndex(self.controls.severity.findData(Severity.SEVERE))
+        self.app.processEvents()
+        self.viewport.exclusion_mask = _frozen(np.zeros(image.shape, bool))
+        self.controls.set_source(self.viewport.original_image, exclusion_mask=self.viewport.exclusion_mask)
+        self.page._prepare_request()
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        page = self.window.restoration_page
+        self.assertEqual(page.summary.changed, 0)
+        self.assertEqual(page.method.text(), TEXT["restoration_method_blur_unrecoverable"])
+        self.assertEqual(page.unchanged_note.text(), TEXT["restoration_unchanged_severe_blur"])
+        self.assertEqual(CommandCenter._method_text(DamageType.BLUR, Severity.SEVERE), TEXT["method_blur_severe"])
+
     # Matching reuses the workspace result and a verified reference.
     def restore(self, image, severity=None):
         self.verify_everything(image)

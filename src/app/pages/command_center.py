@@ -468,6 +468,8 @@ class CommandCenter(QWidget):
             return "—"
         if not plan.edits_pixels:
             return TEXT["method_none_clean" if damage == DamageType.CLEAN else "method_none_exclude"]
+        if damage == DamageType.BLUR and severity == Severity.SEVERE:
+            return TEXT["method_blur_severe"]
         method = TEXT.get("method_" + plan.method, plan.method.replace("_", " ").capitalize())
         return TEXT["method_with_severity"].format(method=method, severity=SEVERITY_LABELS[severity.value])
 
