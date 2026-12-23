@@ -26,12 +26,9 @@ def create_application(argv: list[str] | None = None) -> QApplication:
 def main(argv: list[str] | None = None) -> int:
     """Launch the desktop shell; all unimplemented scientific actions stay disabled."""
     application = create_application(argv)
-    # The desktop app uses the learned models by default when they are present;
-    # RIDGEREVIVE_LEARNED_RESTORATION=0 starts it with the classical filters.
     import os
-    from src.restoration.adaptive_restorer import LEARNED_ENV, learned_available, set_learned_enabled
-    if LEARNED_ENV not in os.environ:
-        set_learned_enabled(learned_available())
+    from src.restoration.adaptive_restorer import set_learned_enabled
+    set_learned_enabled(False)
     window = MainWindow()
     screen = application.primaryScreen()
     if screen is not None:

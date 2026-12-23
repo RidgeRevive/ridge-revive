@@ -35,13 +35,13 @@ class EnumSelectionCombo(SelectionCombo):
 
 
 MODE_AUTOMATIC, MODE_MANUAL = "automatic", "manual"
-ENGINE_LEARNED, ENGINE_CLASSICAL = "learned", "classical"
+
 DETECTION_ROWS = ("damage", "severity", "confidence", "localization", "method")
 
 
 class RestorationControls(Card):
     mode_changed = Signal(str)
-    engine_changed = Signal(str)
+
     results_requested = Signal()
 
     def __init__(self, modules: ModuleAvailability | None = None):
@@ -198,22 +198,6 @@ class RestorationControls(Card):
         self.restore_button.setMinimumSize(LAYOUT.console_action_width, LAYOUT.console_action_height)
         self.mask_button.clicked.connect(self._edit_mask)
         self.restore_button.clicked.connect(self._restore)
-        from src.restoration.adaptive_restorer import learned_available, learned_enabled
-        self.engine = SelectionCombo()
-        self.engine.setAccessibleName(TEXT["engine"])
-        self.engine.setToolTip(TEXT["engine_help"])
-        self.engine.addItem(TEXT["engine_learned"], ENGINE_LEARNED)
-        self.engine.addItem(TEXT["engine_classical"], ENGINE_CLASSICAL)
-        if not learned_available():
-            item = self.engine.model().item(0)
-            if item is not None:
-                item.setEnabled(False)
-            self.engine.setToolTip(TEXT["engine_unavailable"])
-        self.engine.setCurrentIndex(0 if learned_enabled() and learned_available() else 1)
-        self.engine.currentIndexChanged.connect(self._engine_changed)
-        # Shrinks with the header in narrow windows instead of forcing a scroll bar.
-        self.engine.setSizeAdjustPolicy(SelectionCombo.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.engine.setMinimumContentsLength(16)
         self._field_grid = QGridLayout()
         self._field_grid.setHorizontalSpacing(SPACE.md)
         self._field_grid.setVerticalSpacing(SPACE.sm)
@@ -235,7 +219,7 @@ class RestorationControls(Card):
         self.texture_note.setWordWrap(True)
         self.texture_note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         notes.addWidget(self.texture_note, 1)
-        notes.addWidget(self.engine, 0, Qt.AlignmentFlag.AlignVCenter)
+
         outer.addLayout(notes)
         self.results_button = action(TEXT["results_next"], primary=True)
         self.results_button.setToolTip(TEXT["results_next_help"])
@@ -426,16 +410,6 @@ class RestorationControls(Card):
             selected = member == self.damage.currentData()
             button.setChecked(selected)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if selected else Qt.FocusPolicy.ClickFocus)
-        self._selection_changed()
-
-    @property
-    def engine_name(self) -> str:
-        return self.engine.currentData()
-
-    def _engine_changed(self) -> None:
-        from src.restoration.adaptive_restorer import set_learned_enabled
-        set_learned_enabled(self.engine.currentData() == ENGINE_LEARNED)
-        self.engine_changed.emit(self.engine.currentData())
         self._selection_changed()
 
     def _selection_changed(self) -> None:

@@ -280,6 +280,12 @@ class ApplicationTests(unittest.TestCase):
     def test_load_action_is_enabled(self):
         self.assertTrue(self.panel.load_button.isEnabled())
 
+    def test_empty_image_button_uses_header_action(self):
+        from unittest.mock import patch
+        with patch("src.app.widgets.viewport.QFileDialog.getOpenFileName", return_value=("", "")) as choose:
+            self.panel.browse_button.click()
+            choose.assert_called_once()
+
     def test_header_hosts_existing_load_action(self):
         button = self.panel.load_button
         actions = self.window.header.open_actions

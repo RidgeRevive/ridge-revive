@@ -19,7 +19,7 @@ from src.app.widgets.viewport import ViewportPanel
 from src.app.analysis_readout import label_source_text, read_analysis
 from src.common.contracts import DamageType, RestorationRequest, Severity
 from src.integration.classification import (
-    REASON_INFERENCE_FAILED, REASON_MODEL_INVALID, REASON_READY, ClassificationOutcome,
+    REASON_INFERENCE_FAILED, REASON_MODEL_INVALID, REASON_MODEL_MISSING, REASON_READY, ClassificationOutcome,
     DamageClassifierService, describe_restoration, localization_status, request_from_prediction,
 )
 from src.integration.models import (
@@ -213,7 +213,7 @@ class CommandCenter(QWidget):
             self.controls.bind_actions(mask_editor=self.edit_mask, restoration=self._start_restoration)
         self.controls.damage.currentIndexChanged.connect(self._prepare_request)
         self.controls.severity.currentIndexChanged.connect(self._prepare_request)
-        self.controls.engine_changed.connect(self._engine_changed)
+
         self.controls.mode_changed.connect(self._mode_changed)
         self._initial_mode()
         activity = QHBoxLayout()
@@ -471,11 +471,6 @@ class CommandCenter(QWidget):
             self.controls.note.setText(TEXT["mask_damage_recommended"])
         self._refresh_detection()
 
-    def _engine_changed(self, _engine: str) -> None:
-        """A new engine applies to the next restoration; show the method it will use."""
-        self._prepare_request()
-        self._refresh_detection()
-
     @staticmethod
     def _method_text(damage: DamageType, severity: Severity, request=None) -> str:
         """Ask the restoration module which policy it would run for these labels."""
@@ -530,6 +525,9 @@ class CommandCenter(QWidget):
             # The checked mode button already says Manual Selection; only a
             # missing or broken AI model needs a visible explanation here.
             outcome = self._classification
+            if outcome is not None and outcome.reason == REASON_MODEL_MISSING:
+                controls.set_detection(values, TEXT["manual_model_hint"])
+                return
             warning = (outcome.status.message if outcome is not None and not outcome.available
                        and outcome.status.message else "")
             controls.set_detection(values, warning, warning=bool(warning))

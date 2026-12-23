@@ -869,6 +869,13 @@ class ViewportPanel(Card):
             self.load_button.clicked.connect(handler)
             self._open_action_handler = handler
         self._open_action_host = host
+        if not hasattr(self, "browse_button"):
+            self.browse_button = action(TEXT["browse_image"], primary=True)
+            self.browse_button.setIcon(make_icon("upload", COLORS.on_primary))
+            self.browse_button.clicked.connect(self.load_button.click)
+            self.browse_button.setEnabled(self.load_button.isEnabled())
+            self.loading_changed.connect(self.browse_button.setDisabled)
+            self.viewport.empty_actions.insertWidget(0, self.browse_button)
         self.viewport.empty_actions.removeWidget(self.load_button)
         self.header.removeWidget(self.load_button)
         host.addWidget(self.load_button)
