@@ -313,7 +313,22 @@ class AutomaticWorkflowTests(unittest.TestCase):
         self.open(tiny)
         self.load(ridges())
         self.assertEqual(self.controls.detection_status.text(), TEXT["detection_tiny_localization"].format(
-            damage=DAMAGE_LABELS["scratch"], damage_lower=DAMAGE_LABELS["scratch"].lower(), pixels=20))
+            damage=DAMAGE_LABELS["scratch"], damage_lower=DAMAGE_LABELS["scratch"].lower(), pixels=20,
+            share=f"{20 / ridges().size:.1%}"))
+
+    def test_tiny_localization_threshold_scales_with_image_area(self):
+        from src.app.pages.command_center import _tiny_localization
+        def prediction(shape, pixels):
+            damage = np.zeros(shape, bool)
+            damage.flat[:pixels] = True
+            return DamagePrediction(DamageType.SCRATCH, Severity.MODERATE, damage, np.zeros(shape, bool), .8)
+        self.assertTrue(_tiny_localization(prediction((103, 96), 49)))
+        self.assertFalse(_tiny_localization(prediction((103, 96), 50)))
+        # Four times larger in each direction: 16 times the area, so 447 pixels is still tiny.
+        self.assertTrue(_tiny_localization(prediction((412, 384), 447)))
+        self.assertFalse(_tiny_localization(prediction((412, 384), 800)))
+        noise = DamagePrediction.unlocalized((103, 96), DamageType.NOISE, Severity.MILD, .8)
+        self.assertFalse(_tiny_localization(noise))
 
     def test_scratch_with_a_real_localized_area_is_not_flagged(self):
         def real(image):

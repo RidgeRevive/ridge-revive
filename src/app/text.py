@@ -288,9 +288,9 @@ TEXT = MappingProxyType({
     "detection_waiting": "Open an image; AI damage detection runs automatically.",
     "detection_ai": "Automatic result from the AI classifier.",
     "detection_needs_review": "Needs review: the AI could not decide this label confidently, so the whole image stays excluded. Check it and choose the label in Manual Selection.",
-    "detection_tiny_localization": ("Check this label: the AI says {damage} but found only {pixels} damaged "
-                                    "pixels. Real {damage_lower} damage usually covers hundreds; the print may be "
-                                    "clean or have another damage type. Confirm or change it in Manual Selection."),
+    "detection_tiny_localization": ("Check this label: the AI says {damage} but found it in only {share} of the image "
+                                    "({pixels} px). Real {damage_lower} damage usually covers well over 1%; the print may "
+                                    "be clean or have another damage type. Confirm or change it in Manual Selection."),
     "detection_low_confidence": ("Low confidence ({confidence:.0%}): the AI label may be wrong. "
                                  "Check the image and confirm or change it in Manual Selection."),
     "labels_needs_review": " · needs review",

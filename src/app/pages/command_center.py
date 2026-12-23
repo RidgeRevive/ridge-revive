@@ -29,18 +29,23 @@ from src.integration.models import (
 # Chosen on validation subjects: flagging labels below 0.5 caught 198 of 202 errors,
 # and labels at or above it were right 99% of the time.
 LOW_CONFIDENCE = 0.5
-# A scratch or missing label whose localizer finds fewer pixels than this is
-# usually wrong. Chosen on validation subjects: it flagged 32 of the 34 wrong
-# scratch/missing labels and 11 of the 241 right ones; on test subjects 68 of 72
-# wrong and 15 right ones.
+# A scratch or missing label whose localizer finds less than 50 pixels per
+# 96 x 103 image (about 0.5 % of the image) is usually wrong. Chosen on
+# validation subjects: it flagged 32 of the 34 wrong scratch/missing labels and
+# 11 of the 241 right ones; on test subjects 68 of 72 wrong and 15 right ones.
+# The threshold scales with the image area, so a larger scan of the same print
+# is judged the same way.
 TINY_LOCALIZATION_PIXELS = 50
+TINY_LOCALIZATION_REFERENCE_AREA = 96 * 103
 
 
 def _tiny_localization(prediction) -> bool:
     """True when the AI names scratch/missing damage but localizes almost none of it."""
     mask = getattr(prediction, "damage_mask", None)
-    return (prediction.damage_type in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING)
-            and mask is not None and int(mask.sum()) < TINY_LOCALIZATION_PIXELS)
+    if prediction.damage_type not in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING) or mask is None:
+        return False
+    # Integer form of: pixels / area < 50 / (96 * 103).
+    return int(mask.sum()) * TINY_LOCALIZATION_REFERENCE_AREA < TINY_LOCALIZATION_PIXELS * mask.size
 
 
 def _frozen(mask: np.ndarray) -> np.ndarray:
@@ -553,7 +558,8 @@ class CommandCenter(QWidget):
                 controls.set_detection(values, TEXT["detection_tiny_localization"].format(
                     damage=DAMAGE_LABELS[prediction.damage_type.value],
                     damage_lower=DAMAGE_LABELS[prediction.damage_type.value].lower(),
-                    pixels=int(prediction.damage_mask.sum())), warning=True)
+                    pixels=int(prediction.damage_mask.sum()),
+                    share=f"{prediction.damage_mask.mean():.1%}"), warning=True)
             elif prediction.confidence < LOW_CONFIDENCE:
                 controls.set_detection(values, TEXT["detection_low_confidence"].format(
                     confidence=prediction.confidence), warning=True)
