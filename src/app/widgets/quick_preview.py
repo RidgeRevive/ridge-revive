@@ -23,7 +23,7 @@ class _Job(QRunnable):
 
     def run(self):
         if not MODEL.is_file():
-            self.signals.done.emit(None, "Missing models/quick_v1.xml. Install the local Fix Blur model.")
+            self.signals.done.emit(None, "Missing models/quick_v1.xml. Install the local Preview model.")
             return
         try:
             model = cv2.ml.RTrees_load(str(MODEL))
@@ -31,7 +31,7 @@ class _Job(QRunnable):
         except ValueError as exc:
             self.signals.done.emit(None, str(exc))
         except Exception:
-            self.signals.done.emit(None, "Fix Blur failed. Check the local model or use Manual Selection.")
+            self.signals.done.emit(None, "Preview failed. Check the local model or use Manual Selection.")
         else:
             self.signals.done.emit(result, "")
 
@@ -40,7 +40,7 @@ class QuickPreview(QDialog):
     def __init__(self, image, parent=None):
         super().__init__(parent)
         self.image = image
-        self.setWindowTitle("RidgeRevive · Fix Blur")
+        self.setWindowTitle("RidgeRevive · Preview")
         self.resize(920, 610)
         column = QVBoxLayout(self)
         column.setContentsMargins(24, 20, 24, 20)

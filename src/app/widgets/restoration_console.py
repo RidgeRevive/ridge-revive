@@ -220,7 +220,7 @@ class RestorationControls(Card):
         notes.setSpacing(SPACE.lg)
         self.note = label("", size=TYPE.caption, bold=True)
         self.note.setWordWrap(True)
-        self.quick_button = action("Fix Blur", primary=True, enabled=False)
+        self.quick_button = action("Preview", primary=True, enabled=False)
         self.quick_button.setToolTip("One-click preview for the 96 × 103 teaching dataset. No mask required.")
         self.quick_button.clicked.connect(self._quick_preview)
         notes.addWidget(self.quick_button)
