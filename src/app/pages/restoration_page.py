@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QGridLayout, QHBoxLayout, QMenu, QPushButton, QSizePolicy, QStackedWidget, QToolButton,
     QVBoxLayout, QWidget,
@@ -30,7 +30,26 @@ ADDED_EXCLUDED = (214, 48, 49)
 DAMAGE_INK = (214, 48, 49)
 
 # View order of the tab row; the index is the stack index.
-VIEWS = ("original", "damage", "exclusions", "restored", "compare", "slider", "quality", "difference")
+VIEWS = ("original", "damage", "exclusions", "restored", "estimated", "compare", "slider", "quality", "difference")
+
+
+class _EstimateSignals(QObject):
+    finished = Signal(int, object, str, object)
+
+
+class _EstimateTask(QRunnable):
+    def __init__(self, generation: int, image: np.ndarray, mask: np.ndarray | None):
+        super().__init__()
+        self.generation, self.image, self.mask = generation, image.copy(), None if mask is None else mask.copy()
+        self.signals = _EstimateSignals()
+
+    def run(self) -> None:
+        try:
+            from src.restoration.severe_preview import estimate_severe_blur
+            estimate, method, reason = estimate_severe_blur(self.image, self.mask)
+            self.signals.finished.emit(self.generation, estimate, method, reason)
+        except Exception as error:
+            self.signals.finished.emit(self.generation, None, "none", f"Estimate failed ({type(error).__name__}).")
 
 
 @dataclass(frozen=True)
@@ -102,6 +121,9 @@ class RestorationPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._result = None
+        self._estimate_generation = 0
+        self._estimate_method = "none"
+        self._estimate_reason = None
         self.summary: RestorationSummary | None = None
         column = QVBoxLayout(self)
         column.setContentsMargins(24, SPACE.sm, 24, SPACE.sm)
@@ -237,6 +259,7 @@ class RestorationPage(QWidget):
         self.damage_view = HeatmapView(TEXT["restoration_damage_caption"])
         self.exclusions_view = HeatmapView(TEXT["restoration_exclusions_caption"])
         self.restored_view = HeatmapView(TEXT["restoration_restored_caption"])
+        self.estimated_view = HeatmapView(TEXT["restoration_tab_estimated"])
         self.before_view = HeatmapView(TEXT["heatmap_before"])
         self.after_view = HeatmapView(TEXT["heatmap_after"])
         self.quality_before_view = HeatmapView(TEXT["heatmap_before"])
@@ -244,6 +267,7 @@ class RestorationPage(QWidget):
         self.difference_view = HeatmapView(TEXT["restoration_difference_caption"])
         self.slider_view = CompareSlider()
         for widget in (self.original_view, self.damage_view, self.exclusions_view, self.restored_view,
+                       self.estimated_view,
                        pair(self.before_view, self.after_view), self.slider_view,
                        pair(self.quality_before_view, self.quality_after_view), self.difference_view):
             self.stack.addWidget(widget)
@@ -279,7 +303,10 @@ class RestorationPage(QWidget):
         self._result = result
         self.empty_card.setVisible(result is None)
         self.content.setVisible(result is not None)
+        self._estimate_generation += 1
+        generation = self._estimate_generation
         views = (self.original_view, self.damage_view, self.exclusions_view, self.restored_view,
+                 self.estimated_view,
                  self.before_view, self.after_view, self.quality_before_view, self.quality_after_view,
                  self.difference_view)
         if result is None:
@@ -287,6 +314,8 @@ class RestorationPage(QWidget):
             for view in views:
                 view.set_overlay(None)
             self.slider_view.set_images(None, None)
+            self.tabs["restoration_tab_estimated"].setEnabled(False)
+            self._legends["estimated"] = ""
             return
         restoration = result.restoration
         request = restoration.request
@@ -323,6 +352,17 @@ class RestorationPage(QWidget):
 
         self.original_view.set_overlay(_rgb(request.image))
         self.restored_view.set_overlay(_rgb(restoration.restored))
+        severe = request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
+        has_mask = request.damage_mask is not None and bool(request.damage_mask.any())
+        self.tabs["restoration_tab_estimated"].setEnabled(severe)
+        self.estimated_view.set_overlay(None)
+        self._estimate_method = "none"
+        self._estimate_reason = None if has_mask else TEXT["restoration_estimated_missing"]
+        self._legends["estimated"] = (self._estimate_reason or TEXT["restoration_legend_estimated"])
+        if severe:
+            task = _EstimateTask(generation, request.image, request.damage_mask)
+            task.signals.finished.connect(self._estimate_finished)
+            QThreadPool.globalInstance().start(task)
         self.before_view.set_overlay(_rgb(request.image))
         self.after_view.set_overlay(_rgb(restoration.restored))
         self.slider_view.set_images(_rgb(request.image), _rgb(restoration.restored))
@@ -344,6 +384,19 @@ class RestorationPage(QWidget):
             else (result.heatmap_status.message or TEXT["restoration_quality_missing"]),
         )
         self._show_tab(self.stack.currentIndex())
+
+    def _estimate_finished(self, generation: int, image, method: str, reason) -> None:
+        if generation != self._estimate_generation or self._result is None:
+            return
+        self._estimate_method, self._estimate_reason = method, reason
+        if image is None:
+            self.estimated_view.set_overlay(None, reason or TEXT["restoration_estimated_missing"])
+            self._legends["estimated"] = reason or TEXT["restoration_estimated_missing"]
+            return
+        self.estimated_view.set_overlay(_rgb(image), method)
+        self._legends["estimated"] = f"{method}. {TEXT['restoration_legend_estimated']}"
+        if self.current_view == "estimated":
+            self.legend.setText(self._legends["estimated"])
 
     def _set_damage_view(self, result) -> None:
         """Localized damage only: the request's damage mask, or Person 5's heatmap of it."""
