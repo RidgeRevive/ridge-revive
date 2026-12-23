@@ -1,29 +1,34 @@
-"""Header brand: the animated menu emblem on its material disc and a painted wordmark."""
+"""Header brand: the animated menu emblem on its disc and a typewriter wordmark."""
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from src.app.motion import MotionClock
 from src.app.text import TEXT
-from src.app.theme import COLORS, DEPTH, LAYOUT, TYPE, color, font
+from src.app.theme import COLORS, DEPTH, LAYOUT, TYPE, color, display_font, font
 from src.app.widgets.animated_logo import AnimatedLogo, FingerprintGeometry
 
 
-def paint_emblem_disc(painter: QPainter, circle: QRectF, *, bottom: str = COLORS.panel_bottom,
-                      outline: str = COLORS.surface_border) -> None:
-    painter.setBrush(color(COLORS.shadow, DEPTH.contact_alpha))
+def paint_emblem_disc(painter: QPainter, circle: QRectF, *, active: bool = False,
+                      pressed: bool = False) -> None:
+    """A dark glass disc with a cyan-to-violet ring that brightens when active."""
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(circle.translated(0, DEPTH.shadow_offset_y))
-    gradient = QLinearGradient(circle.topLeft(), circle.bottomLeft())
-    gradient.setColorAt(0, color(COLORS.panel_top))
-    gradient.setColorAt(.48, color(COLORS.panel_middle))
-    gradient.setColorAt(1, color(bottom))
+    if active:
+        for spread in (6, 4, 2):
+            painter.setBrush(color(COLORS.brand_cyan, 14))
+            painter.drawEllipse(circle.adjusted(-spread, -spread, spread, spread))
+    gradient = QLinearGradient(circle.topLeft(), circle.bottomRight())
+    gradient.setColorAt(0, color(COLORS.glass_pressed if pressed else COLORS.glass_hover))
+    gradient.setColorAt(1, color(COLORS.stage_deep))
     painter.setBrush(QBrush(gradient))
-    painter.setPen(QPen(color(outline), LAYOUT.icon_stroke))
+    ring = QLinearGradient(circle.topLeft(), circle.bottomRight())
+    ring.setColorAt(0, color(COLORS.brand_cyan, 255 if active else 190))
+    ring.setColorAt(1, color(COLORS.violet, 255 if active else 190))
+    painter.setPen(QPen(QBrush(ring), 2 if active else 1.5))
     painter.drawEllipse(circle)
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(color(COLORS.light_rim), 1))
-    painter.drawEllipse(circle.adjusted(2, 2, -2, -2))
+    painter.setPen(QPen(color(COLORS.grid_line, 28), 1))
+    painter.drawEllipse(circle.adjusted(4, 4, -4, -4))
 
 
 class BrandEmblem(QWidget):
@@ -95,7 +100,7 @@ class GradientTitle(QWidget):
         return self.lead+self.rest
 
     def setText(self, value: str) -> None:
-        """Plain headings replace the gradient lead with a single navy run."""
+        """Plain headings replace the gradient lead with a single light run."""
         if self.text() == value:
             return
         self.lead, self.rest = value, ""
@@ -131,28 +136,71 @@ class GradientTitle(QWidget):
         path.addText(QPointF(0, baseline), ink, self.lead)
         if self.rest:
             gradient = QLinearGradient(QPointF(0, 0), QPointF(metrics.horizontalAdvance(self.lead), 0))
-            gradient.setColorAt(0, color(COLORS.blue))
-            gradient.setColorAt(.55, color("#5B5BE6"))
-            gradient.setColorAt(1, color(COLORS.violet))
+            gradient.setColorAt(0, color(COLORS.brand_cyan))
+            gradient.setColorAt(1, color(COLORS.glow_violet))
             painter.setBrush(QBrush(gradient))
         else:
-            painter.setBrush(color(COLORS.text))
+            painter.setBrush(color(COLORS.on_stage))
         painter.drawPath(path)
         if self.rest:
-            painter.setPen(color(COLORS.text))
+            painter.setPen(color(COLORS.on_stage))
             painter.setFont(ink)
             painter.drawText(QPointF(metrics.horizontalAdvance(self.lead), baseline), self.rest)
 
 
-class Wordmark(QWidget):
-    """'Ridge' in deep navy, 'Revive' in the brand gradient over three ridge arcs."""
+WORDMARK_LEAD = "RIDGE"
+WORDMARK_REST = "REVIVE"
+TYPE_STEP_MS = 120.0
+DELETE_STEP_MS = 65.0
+TYPED_HOLD_MS = 2600.0
+EMPTY_HOLD_MS = 650.0
+CURSOR_BLINK_MS = 1060.0
 
-    def __init__(self, parent: QWidget | None = None):
+
+def typewriter_state(milliseconds: float, length: int) -> tuple[int, bool]:
+    """Characters shown and cursor visibility for a type, hold, delete, pause loop."""
+    typing = length*TYPE_STEP_MS
+    deleting = length*DELETE_STEP_MS
+    cycle = typing + TYPED_HOLD_MS + deleting + EMPTY_HOLD_MS
+    phase = milliseconds % cycle
+    blink = (milliseconds % CURSOR_BLINK_MS) < CURSOR_BLINK_MS*.55
+    if phase < typing:
+        return min(length, int(phase//TYPE_STEP_MS) + 1), True
+    phase -= typing
+    if phase < TYPED_HOLD_MS:
+        return length, blink
+    phase -= TYPED_HOLD_MS
+    if phase < deleting:
+        return max(0, length - int(phase//DELETE_STEP_MS) - 1), True
+    return 0, blink
+
+
+class Wordmark(QWidget):
+    """'RIDGE' in white and 'REVIVE' in cyan, typed and erased behind a yellow cursor."""
+
+    def __init__(self, clock: MotionClock | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self._dense = False
+        self.clock = clock
+        self._state = (len(WORDMARK_LEAD+WORDMARK_REST), True)
         self.setAccessibleName("RidgeRevive")
         self.setToolTip("RidgeRevive · " + TEXT["brand_tagline"])
         self.setSizePolicy(self.sizePolicy().Policy.Fixed, self.sizePolicy().Policy.Fixed)
+        if clock is not None:
+            clock.tick.connect(self._tick)
+            clock.reduced_changed.connect(lambda _: self._tick(clock.milliseconds))
+
+    def visible_text(self) -> str:
+        return (WORDMARK_LEAD+WORDMARK_REST)[:self._state[0]]
+
+    def _tick(self, milliseconds: float) -> None:
+        full = len(WORDMARK_LEAD+WORDMARK_REST)
+        state = (full, True) if self.clock is None or self.clock.reduced else \
+            typewriter_state(milliseconds, full)
+        if state != self._state:
+            self._state = state
+            if self.isVisible():
+                self.update()
 
     def set_dense(self, dense: bool) -> None:
         if self._dense != bool(dense):
@@ -161,21 +209,16 @@ class Wordmark(QWidget):
             self.update()
 
     def _fonts(self):
-        size = TYPE.wordmark - 2 if self._dense else TYPE.wordmark
-        ridge = font(size, bold=True, tracking=-.6)
-        ridge.setWeight(ridge.Weight.Black)
-        revive = font(size, bold=True, tracking=-.3)
-        revive.setWeight(revive.Weight.Bold)
-        revive.setItalic(True)
-        tagline = font(TYPE.micro - 1, bold=True, tracking=1.8)
-        return ridge, revive, tagline
+        size = TYPE.stage_title - 4 if self._dense else TYPE.stage_title
+        return display_font(size, tracking=.6), font(TYPE.micro - 1, bold=True, tracking=1.8)
 
     def sizeHint(self) -> QSize:
-        ridge, revive, tagline = self._fonts()
-        width = (QFontMetricsF(ridge).horizontalAdvance("Ridge")
-                 + QFontMetricsF(revive).horizontalAdvance("Revive") + 8)
+        brand, tagline = self._fonts()
+        # Reserve the full word and the cursor, so typing never shifts the header.
+        width = QFontMetricsF(brand).horizontalAdvance(WORDMARK_LEAD+WORDMARK_REST) + 12
         width = max(width, QFontMetricsF(tagline).horizontalAdvance(TEXT["brand_tagline"]) + 4)
-        height = QFontMetricsF(ridge).height() + QFontMetricsF(tagline).height() + 4
+        height = QFontMetricsF(brand).ascent() + QFontMetricsF(brand).descent()*.3 \
+            + QFontMetricsF(tagline).height() + 6
         return QSize(round(width), round(height))
 
     def minimumSizeHint(self) -> QSize:
@@ -185,50 +228,32 @@ class Wordmark(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        ridge, revive, tagline = self._fonts()
-        ridge_metrics, revive_metrics = QFontMetricsF(ridge), QFontMetricsF(revive)
-        baseline = ridge_metrics.ascent() + 1
-        ridge_width = ridge_metrics.horizontalAdvance("Ridge")
-        revive_width = revive_metrics.horizontalAdvance("Revive")
-
-        path = QPainterPath()
-        path.addText(QPointF(0, baseline), ridge, "Ridge")
+        brand, tagline = self._fonts()
+        metrics = QFontMetricsF(brand)
+        baseline = metrics.ascent()
+        shown = self.visible_text()
+        lead, rest = shown[:len(WORDMARK_LEAD)], shown[len(WORDMARK_LEAD):]
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(color(COLORS.navy))
-        painter.drawPath(path)
-
-        left = ridge_width + 2
-        gradient = QLinearGradient(QPointF(left, 0), QPointF(left+revive_width, 0))
-        gradient.setColorAt(0, color(COLORS.blue))
-        gradient.setColorAt(.55, color("#5B5BE6"))
-        gradient.setColorAt(1, color(COLORS.violet))
-        path = QPainterPath()
-        path.addText(QPointF(left, baseline), revive, "Revive")
-        painter.setBrush(QBrush(gradient))
-        painter.drawPath(path)
-
-        # Three ridge-like arcs sweep under "Revive", echoing the emblem.
-        arc_gradient = QLinearGradient(QPointF(left, 0), QPointF(left+revive_width, 0))
-        arc_gradient.setColorAt(0, color(COLORS.accent, 0))
-        arc_gradient.setColorAt(.25, color(COLORS.accent))
-        arc_gradient.setColorAt(1, color(COLORS.violet))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for index, (alpha, lift) in enumerate(((255, 0.0), (150, 3.2), (80, 6.4))):
-            arc = QPainterPath()
-            y = baseline + 4 - lift
-            arc.moveTo(left - 6 + index*4, y + 2)
-            arc.cubicTo(left + revive_width*.35, y + 5,
-                        left + revive_width*.70, y - 1,
-                        left + revive_width + 4 - index*3, y - 6)
-            pen = QPen(QBrush(arc_gradient), 1.6 if index == 0 else 1.0,
-                       Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setOpacity(alpha/255)
-            painter.setPen(pen)
-            painter.drawPath(arc)
-        painter.setOpacity(1)
+        x = 0.0
+        if lead:
+            path = QPainterPath()
+            path.addText(QPointF(0, baseline), brand, lead)
+            painter.setBrush(color(COLORS.on_stage))
+            painter.drawPath(path)
+            x = metrics.horizontalAdvance(lead)
+        if rest:
+            path = QPainterPath()
+            path.addText(QPointF(x, baseline), brand, rest)
+            painter.setBrush(color(COLORS.brand_cyan))
+            painter.drawPath(path)
+            x += metrics.horizontalAdvance(rest)
+        if self._state[1]:
+            cap = metrics.capHeight()
+            painter.setBrush(color(COLORS.cursor))
+            painter.drawRect(QRectF(x + 4, baseline - cap - 2, 3, cap + 5))
 
         painter.setFont(tagline)
-        painter.setPen(color(COLORS.text_secondary))
-        tag_top = ridge_metrics.height() + 4
+        painter.setPen(color(COLORS.on_stage_muted))
+        tag_top = baseline + metrics.descent()*.3 + 4
         painter.drawText(QRectF(1, tag_top, self.width(), self.height()-tag_top),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, TEXT["brand_tagline"])

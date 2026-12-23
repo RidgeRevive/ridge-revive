@@ -141,6 +141,7 @@ class _RestorationTask(QRunnable):
 class CommandCenter(QWidget):
     focus_mode_changed = Signal(bool)
     analysis_changed = Signal(object, object)
+    results_requested = Signal()
 
     def __init__(self, clock: MotionClock | None = None,
                  geometry: FingerprintGeometry | None = None,
@@ -187,6 +188,7 @@ class CommandCenter(QWidget):
         column.addLayout(workspace, 1)
 
         self.controls = RestorationControls(modules)
+        self.controls.results_requested.connect(self.results_requested)
         self._damage_mask = None
         self._task: _RestorationTask | None = None
         self.restoration_connected = (modules is not None
@@ -738,10 +740,12 @@ class CommandCenter(QWidget):
         self._features = features
         self.inspector.show_analysis(readout)
         self.controls.set_summary(self._summary_text(result))
+        self.controls.set_result_ready(True)
         self.analysis_changed.emit(result, self._features)
 
     def _analysis_cleared(self) -> None:
         self.controls.set_summary(TEXT["focus_summary_pending"])
+        self.controls.set_result_ready(False)
         self._features = None
         self.analysis_changed.emit(None, None)
 

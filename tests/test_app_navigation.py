@@ -67,7 +67,7 @@ class NavigationTests(unittest.TestCase):
                 self.window._select_page("workspace")
                 self.app.processEvents()
                 self.open_menu()
-                for key in ("workspace", "settings", "about"):
+                for key in ("workspace", "about"):
                     button = self.nav.buttons[key]
                     inside = outside = 0
                     for x in range(2, button.width(), max(1, button.width()//12)):
@@ -79,69 +79,68 @@ class NavigationTests(unittest.TestCase):
                             outside += not expected
                     self.assertGreater(inside, 0)
                     self.assertGreater(outside, 0)
-                self.click_segment("settings")
-                self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["settings"])
+                self.click_segment("about")
+                self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["about"])
                 self.assertFalse(self.nav.is_expanded)
                 self.assertTrue(self.nav.hub.hasFocus())
 
     def test_scroll_keeps_rotation_and_full_cycle_restores_layout(self):
         self.open_menu()
         start = {key: button.geometry() for key, button in self.nav.buttons.items()}
-        self.nav.rotate_steps(2)
-        self.assertEqual(self.nav.rotation_degrees, 2*LAYOUT.navigation_step_degrees)
+        self.nav.rotate_steps(1)
+        self.assertEqual(self.nav.rotation_degrees, self.nav.step_degrees)
         self.assertNotEqual(start, {key: button.geometry() for key, button in self.nav.buttons.items()})
-        self.nav.rotate_steps(4)
+        self.nav.rotate_steps(len(self.nav.shown_buttons())-1)
         self.app.processEvents()
         self.assertEqual(self.nav.rotation_degrees, 180)
         self.assertEqual(start, {key: button.geometry() for key, button in self.nav.buttons.items()})
 
     def test_real_mouse_wheel_over_section_rotates_ring(self):
         self.open_menu()
-        button = self.nav.buttons["settings"]
+        button = self.nav.buttons["about"]
         point = QPointF(self.segment_point(button))
         event = QWheelEvent(point, QPointF(button.mapToGlobal(point.toPoint())), QPoint(),
                             QPoint(0, -120), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
                             Qt.ScrollPhase.NoScrollPhase, False)
         QCoreApplication.sendEvent(button, event)
         self.app.processEvents()
-        self.assertEqual(self.nav.rotation_degrees, LAYOUT.navigation_step_degrees)
+        self.assertEqual(self.nav.rotation_degrees, self.nav.step_degrees)
 
-    def test_locked_segments_cannot_navigate(self):
+    def test_locked_sections_are_not_on_the_wheel(self):
         self.open_menu()
-        requested = QSignalSpy(self.nav.page_requested)
+        self.assertEqual([button.key for button in self.nav.shown_buttons()], ["workspace", "about"])
+        self.assertEqual(self.nav.step_degrees, 90)
         for key in ("restoration", "quality", "matching"):
             button = self.nav.buttons[key]
-            self.assertFalse(button.isEnabled())
-            self.assertTrue(button.accessibleDescription())
-            self.click_segment(key)
-            self.assertEqual(requested.count(), 0)
-            self.assertTrue(self.nav.is_expanded)
-            self.assertTrue(self.nav.buttons["workspace"].isChecked())
+            self.assertFalse(button.isVisible())
+            self.assertFalse(button.hitButton(button.rect().center()))
+        for key in ("workspace", "about"):
+            self.assertTrue(self.nav.buttons[key].isVisible())
 
     def test_tab_and_arrows_cycle_only_reachable_controls(self):
         self.open_menu()
-        workspace, settings, about = (self.nav.buttons[key] for key in ("workspace", "settings", "about"))
+        workspace, about = (self.nav.buttons[key] for key in ("workspace", "about"))
         workspace.setFocus()
-        for expected in (settings, about, workspace):
+        for expected in (about, workspace):
             QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Down)
             self.assertTrue(expected.hasFocus())
         QTest.keyClick(workspace, Qt.Key.Key_Up)
         self.assertTrue(about.hasFocus())
         self.nav.hub.setFocus()
-        for expected in (workspace, settings, about, self.nav.hub):
+        for expected in (workspace, about, self.nav.hub):
             QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab)
             self.assertTrue(expected.hasFocus())
             self.assertTrue(self.nav.is_expanded)
-        for expected in (about, settings, workspace, self.nav.hub):
+        for expected in (about, workspace, self.nav.hub):
             QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
             self.assertTrue(expected.hasFocus())
             self.assertTrue(self.nav.is_expanded)
         QTest.keyClick(self.nav.hub, Qt.Key.Key_Space)
         self.assertFalse(self.nav.is_expanded)
         self.open_menu()
-        settings.setFocus()
-        QTest.keyClick(settings, Qt.Key.Key_Return)
-        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["settings"])
+        about.setFocus()
+        QTest.keyClick(about, Qt.Key.Key_Return)
+        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["about"])
         self.assertFalse(self.nav.is_expanded)
         self.assertTrue(self.nav.hub.hasFocus())
 
@@ -173,12 +172,12 @@ class NavigationTests(unittest.TestCase):
 
     def test_reversing_animation_leaves_closed_controls_unreachable(self):
         self.open_menu()
-        settings = self.nav.buttons["settings"]
-        point = self.segment_point(settings)
+        about = self.nav.buttons["about"]
+        point = self.segment_point(about)
         self.window.clock.set_reduced(False)
         self.nav.set_expanded(False)
         # The closing surface is still visible, but must stop accepting input.
-        QTest.mouseClick(settings, Qt.MouseButton.LeftButton, pos=point)
+        QTest.mouseClick(about, Qt.MouseButton.LeftButton, pos=point)
         self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["workspace"])
         for _ in range(3):
             self.nav.set_expanded(True)

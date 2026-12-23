@@ -7,6 +7,8 @@ from PySide6.QtWidgets import QApplication
 from src.app.main_window import MainWindow
 from src.app.theme import LAYOUT, apply_theme
 
+INTRO_ENV = "RIDGEREVIVE_INTRO"
+
 
 def create_application(argv: list[str] | None = None) -> QApplication:
     """Create or reuse QApplication explicitly; imports never create windows."""
@@ -37,5 +39,13 @@ def main(argv: list[str] | None = None) -> int:
         window.resize(min(LAYOUT.default_window_width, available.width() - 48),
                       min(LAYOUT.default_window_height, available.height() - 64))
         window.move(available.center() - window.rect().center())
-    window.show()
+    # RIDGEREVIVE_INTRO=0 skips the crime-scene opening; it never runs headless.
+    if screen is None or application.platformName() == "offscreen" or os.environ.get(INTRO_ENV) == "0":
+        window.show()
+    else:
+        from src.app.widgets.intro import CrimeSceneIntro
+        intro = CrimeSceneIntro(window.geometry_cache, on_reveal=window.show,
+                                on_finished=window.activateWindow)
+        intro.setGeometry(screen.geometry())
+        intro.start()
     return application.exec()

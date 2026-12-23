@@ -41,7 +41,7 @@ class WorkspaceHeader(Card):
         self.brand_emblem = BrandEmblem(clock, FingerprintGeometry() if geometry is None else geometry)
         self.brand_icon = self.brand_emblem.logo
         brand.addWidget(self.brand_emblem, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.brand_name = Wordmark()
+        self.brand_name = Wordmark(clock)
         brand.addWidget(self.brand_name, 0, Qt.AlignmentFlag.AlignVCenter)
         self._row.addLayout(brand)
 
@@ -78,7 +78,7 @@ class WorkspaceHeader(Card):
         session_row.setContentsMargins(0, 0, 0, 0)
         session_row.setSpacing(SPACE.sm)
         session_icon = label("")
-        session_icon.setPixmap(make_icon("monitor", COLORS.text_secondary).pixmap(18, 18))
+        session_icon.setPixmap(make_icon("monitor", COLORS.on_stage_muted).pixmap(18, 18))
         session_icon.setFixedSize(18, 18)
         session_row.addWidget(session_icon)
         session_row.addWidget(label(TEXT["local_session"], size=TYPE.caption, role="secondary"))
@@ -205,55 +205,40 @@ class MainWindow(QMainWindow):
         # Matching reads the workspace's minutiae, so it needs the extractor too.
         self.matching_connected = self.command_center.matching_connected
         self.quality_page.matching_available = self.matching_connected
-        for key in ("settings", "about"):
-            page = QWidget()
-            column = QVBoxLayout(page)
-            column.setContentsMargins(26, 26, 26, 26)
-            card = Card()
-            content = QVBoxLayout(card)
-            content.setContentsMargins(26, 24, 26, 26)
-            content.setSpacing(18)
-            content.addWidget(label(TEXT[key], size=23, bold=True))
-            description = label(TEXT["settings_description" if key == "settings" else "about_description"], role="secondary")
-            description.setWordWrap(True)
-            content.addWidget(description)
-            if key == "settings":
-                self.settings_motion = QCheckBox(TEXT["reduced_motion"])
-                self.settings_motion.setAccessibleDescription(TEXT["motion_help"])
-                self.settings_motion.setToolTip(TEXT["motion_help"])
-                self.settings_motion.setMinimumHeight(LAYOUT.control_min_height)
-                self.settings_motion.toggled.connect(self.clock.set_reduced)
-                self.clock.reduced_changed.connect(self.settings_motion.setChecked)
-                content.addWidget(self.settings_motion)
-                content.addWidget(label(TEXT["motion_help"], role="secondary"))
-                content.addWidget(label(TEXT["session_only"], size=12, role="secondary"))
-            else:
-                detail = label(TEXT["about_matching_ready" if self.matching_connected else "about_detail"],
-                               role="secondary")
-                detail.setWordWrap(True)
-                content.addWidget(detail)
-                content.addWidget(label(TEXT["module_status"], size=16, bold=True))
-                modules_grid = QGridLayout()
-                modules_grid.setHorizontalSpacing(32)
-                modules_grid.setVerticalSpacing(12)
-                for index, module_key in enumerate(("restoration", "quality", "classification", "features", "matching")):
-                    available = getattr(self.modules, module_key) == Availability.AVAILABLE
-                    modules_grid.addWidget(label(TEXT[module_key]), index, 0)
-                    modules_grid.addWidget(label(TEXT["module_available" if available else "module_missing"],
-                                                 role="secondary"), index, 1)
-                modules_grid.setColumnStretch(2, 1)
-                content.addLayout(modules_grid)
-                classification_note = label(TEXT["classification_requirements"], role="secondary")
-                classification_note.setWordWrap(True)
-                content.addWidget(classification_note)
-                integrity = label(TEXT["integrity"], role="secondary")
-                integrity.setWordWrap(True)
-                content.addWidget(integrity)
-            column.addWidget(card)
-            column.addStretch()
-            wrapper = self._scroll(page)
-            self.page_registry[key] = wrapper
-            self.pages.addWidget(wrapper)
+        about = QWidget()
+        column = QVBoxLayout(about)
+        column.setContentsMargins(26, 26, 26, 26)
+        card = Card()
+        content = QVBoxLayout(card)
+        content.setContentsMargins(26, 24, 26, 26)
+        content.setSpacing(14)
+        content.addWidget(label(TEXT["about"] + " RidgeRevive", size=23, bold=True))
+        for key, size, bold, role in (("about_intro", TYPE.body, False, "secondary"),
+                                      ("about_capabilities", 16, True, ""),
+                                      ("about_capability_list", TYPE.body, False, "secondary"),
+                                      ("about_approach", 16, True, ""),
+                                      ("about_approach_text", TYPE.body, False, "secondary")):
+            text = label(TEXT[key], size=size, bold=bold, role=role)
+            text.setWordWrap(True)
+            if bold:
+                content.addSpacing(SPACE.sm)
+            content.addWidget(text)
+        content.addSpacing(SPACE.sm)
+        content.addWidget(label(TEXT["module_status"], size=16, bold=True))
+        modules_grid = QGridLayout()
+        modules_grid.setHorizontalSpacing(32)
+        modules_grid.setVerticalSpacing(10)
+        for index, module_key in enumerate(("restoration", "quality", "classification", "features", "matching")):
+            available = getattr(self.modules, module_key) == Availability.AVAILABLE
+            modules_grid.addWidget(label(TEXT[module_key]), index, 0)
+            modules_grid.addWidget(label(TEXT["module_available" if available else "module_missing"],
+                                         role="secondary"), index, 1)
+        modules_grid.setColumnStretch(2, 1)
+        content.addLayout(modules_grid)
+        column.addWidget(card)
+        column.addStretch()
+        self.page_registry["about"] = self._scroll(about)
+        self.pages.addWidget(self.page_registry["about"])
         self.navigation.page_requested.connect(self._select_page)
         # Sections unlock only when the workspace has a working backend binding.
         if self.command_center.restoration_connected:
@@ -268,6 +253,12 @@ class MainWindow(QMainWindow):
                 self.navigation.set_section_available("matching", TEXT["nav_matching_page"])
                 self.page_registry["matching"] = self._scroll(self.matching_page)
                 self.pages.addWidget(self.page_registry["matching"])
+        # Each finished step offers the next section in the order of the analysis.
+        self.command_center.results_requested.connect(lambda: self._select_next("restoration"))
+        self.restoration_page.next_requested.connect(lambda: self._select_next("quality"))
+        self.quality_page.next_requested.connect(lambda: self._select_next("matching"))
+        self.restoration_page.next_button.setVisible("quality" in self.page_registry)
+        self.quality_page.next_button.setVisible("matching" in self.page_registry)
         self.setCentralWidget(root)
         application = QApplication.instance()
         if application is not None:
@@ -390,12 +381,19 @@ class MainWindow(QMainWindow):
         if target.focusPolicy() != Qt.FocusPolicy.NoFocus:
             target.setFocus(Qt.FocusReason.OtherFocusReason)
 
+    NEXT_ORDER = ("restoration", "quality", "matching")
+
+    def _select_next(self, key: str) -> None:
+        """Go to the first unlocked section from key onwards in the analysis order."""
+        order = self.NEXT_ORDER[self.NEXT_ORDER.index(key):]
+        self._select_page(next((page for page in order if page in self.page_registry), "workspace"))
+
     def _select_page(self, key: str) -> None:
         if key in self.page_registry:
             self.pages.setCurrentWidget(self.page_registry[key])
             self.navigation.set_active_page(key)
             self.header.title.setText(TEXT[key])
-            self.header.subtitle.setText(TEXT[{"workspace": "workspace_subtitle", "settings": "settings_description",
+            self.header.subtitle.setText(TEXT[{"workspace": "workspace_subtitle",
                                                "about": "about_description", "quality": "quality_subtitle",
                                                "matching": "matching_subtitle",
                                                "restoration": "restoration_subtitle"}[key]])

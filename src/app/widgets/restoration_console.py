@@ -42,6 +42,7 @@ DETECTION_ROWS = ("damage", "severity", "confidence", "localization", "method")
 class RestorationControls(Card):
     mode_changed = Signal(str)
     engine_changed = Signal(str)
+    results_requested = Signal()
 
     def __init__(self, modules: ModuleAvailability | None = None):
         super().__init__(radius=LAYOUT.console_radius, surface="console")
@@ -55,6 +56,7 @@ class RestorationControls(Card):
         self._prepared_request = None
         self._mask_editor = None
         self._restoration_handler = None
+        self._result_ready = False
         outer = QVBoxLayout(self)
         outer.setSpacing(SPACE.md)
         self._strip = False
@@ -235,6 +237,12 @@ class RestorationControls(Card):
         notes.addWidget(self.texture_note, 1)
         notes.addWidget(self.engine, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(notes)
+        self.results_button = action(TEXT["results_next"], primary=True)
+        self.results_button.setToolTip(TEXT["results_next_help"])
+        self.results_button.setAccessibleDescription(TEXT["results_next_help"])
+        self.results_button.clicked.connect(self.results_requested)
+        self.results_button.hide()
+        outer.addWidget(self.results_button)
         self.damage.currentIndexChanged.connect(self._damage_changed)
         self.severity.currentIndexChanged.connect(self._selection_changed)
         self._damage_changed()
@@ -499,6 +507,8 @@ class RestorationControls(Card):
             return "guide_mask"
         if reason != "console_ready":
             return "guide_detect" if self._mode == MODE_AUTOMATIC else reason
+        if self._result_ready:
+            return "guide_done"
         if self._mode == MODE_MANUAL and self.damage.currentData() == DamageType.CLEAN:
             return "guide_labels"
         return "guide_ready"
@@ -588,6 +598,12 @@ class RestorationControls(Card):
 
     def set_summary(self, text: str) -> None:
         self.summary.setText(text)
+
+    def set_result_ready(self, ready: bool) -> None:
+        """Show the way to the results once a restoration has finished."""
+        self._result_ready = bool(ready)
+        self.results_button.setVisible(self._result_ready)
+        self._update_availability()
 
     def _render_surface(self) -> None:
         super()._render_surface()

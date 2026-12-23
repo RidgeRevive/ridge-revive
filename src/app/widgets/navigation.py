@@ -1,4 +1,4 @@
-"""A left-edge semicircular navigation wheel with a fingerprint hub."""
+"""A left-edge semicircular navigation wheel of dark glass with a fingerprint hub."""
 from math import cos, radians, sin, trunc
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
@@ -103,47 +103,43 @@ class NavigationButton(QAbstractButton):
         selected = self.isChecked() and self.isEnabled()
         hovered = self.underMouse() and self.isEnabled()
         pressed = self.isDown() and self.isEnabled()
-        bottom = COLORS.hover_surface if hovered else COLORS.panel_bottom
-        if pressed:
-            bottom = COLORS.pressed
-        if not self.isEnabled():
-            bottom = COLORS.disabled_surface
-        surface = material(QRectF(self.rect()), bottom)
+        bounds = QRectF(self.rect())
         if selected:
-            surface.setColorAt(0, color(COLORS.primary_hover if pressed else COLORS.blue))
-            surface.setColorAt(.48, color(COLORS.blue))
-            surface.setColorAt(1, color(COLORS.focus if pressed else COLORS.violet))
-        painter.setBrush(QBrush(surface))
-        painter.setPen(QPen(color(COLORS.blue if selected else COLORS.surface_border),
-                            3 if selected else 1.4))
+            surface = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
+            surface.setColorAt(0, color(COLORS.focus if pressed else COLORS.blue))
+            surface.setColorAt(1, color(COLORS.violet))
+            painter.setBrush(QBrush(surface))
+        else:
+            fill = (COLORS.glass_pressed if pressed else COLORS.glass_hover if hovered
+                    else COLORS.glass)
+            painter.setBrush(color(fill, 235))
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPath(self.segment_path)
-        # Light from above and a small contact edge give each section depth.
+        # A glowing accent along the outer edge marks the current and hovered section.
+        if selected or hovered:
+            accent = QPen(color(COLORS.brand_cyan, 255 if selected else 150), 6 if selected else 4)
+            painter.setPen(accent)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(self.segment_path)
+        painter.setPen(QPen(color(COLORS.grid_line, 60 if selected else 26), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(color(COLORS.light_rim, 190), 1))
-        painter.drawPath(self.segment_path.translated(0, DEPTH.inner_rim_inset))
-        ink = COLORS.on_primary if selected else COLORS.text
-        if not self.isEnabled():
-            ink = COLORS.disabled
+        painter.drawPath(self.segment_path)
+        ink = COLORS.on_primary if selected else COLORS.on_stage
         for point in self._content_centers:
             cx, cy = point.x(), point.y()
             paint_icon(painter, self.icon_name, QRectF(cx-11, cy-24, 22, 22), ink)
-            if not self.isEnabled():
-                painter.setPen(QPen(color(COLORS.disabled), 1.2))
-                painter.setBrush(color(COLORS.panel))
-                painter.drawArc(QRectF(cx+10, cy-17, 6, 7), 0, 180*16)
-                painter.drawRoundedRect(QRectF(cx+8, cy-13, 10, 8), 2, 2)
             painter.setFont(font(TYPE.small if self.compact else TYPE.caption, bold=selected))
             painter.setPen(color(ink))
             painter.drawText(QRectF(cx-48, cy+4, 96, 18), Qt.AlignmentFlag.AlignCenter,
                              TEXT.get("nav_" + self.key, self.text()))
             if selected:
-                painter.setBrush(color(COLORS.on_primary))
+                painter.setBrush(color(COLORS.cursor))
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawEllipse(QPointF(cx, cy+27), 2.5, 2.5)
+                painter.drawRoundedRect(QRectF(cx-7, cy+25, 14, 3), 1.5, 1.5)
         if self.hasFocus() and self.isEnabled():
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(color(COLORS.on_primary if selected else COLORS.focus),
-                                LAYOUT.icon_stroke))
+            painter.setPen(QPen(color(COLORS.on_primary, 170) if selected else color(COLORS.cursor),
+                                1 if selected else LAYOUT.icon_stroke))
             painter.drawPath(self._focus_path)
 
 
@@ -188,24 +184,28 @@ class MenuHub(QAbstractButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         circle = QRectF(4, 4, 68, 68)
         hovered = self.underMouse() and self.isEnabled()
-        bottom = COLORS.pressed if self.isDown() else COLORS.hover_surface if hovered else COLORS.panel_bottom
-        paint_emblem_disc(painter, circle, bottom=bottom,
-                          outline=COLORS.blue if self.isChecked() or hovered else COLORS.surface_border)
+        paint_emblem_disc(painter, circle, active=self.isChecked() or hovered, pressed=self.isDown())
         painter.setFont(font(TYPE.small, bold=True))
-        painter.setPen(color(COLORS.text_secondary if self.isChecked() else COLORS.secondary))
+        painter.setPen(color(COLORS.on_stage if self.isChecked() or hovered else COLORS.on_stage_muted))
         painter.drawText(QRectF(0, 76, 76, 18), Qt.AlignmentFlag.AlignCenter, TEXT["menu"])
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(color(COLORS.focus if self.isChecked() else COLORS.accent),
-                                LAYOUT.focus_width))
+            painter.setPen(QPen(color(COLORS.cursor), LAYOUT.focus_width))
             painter.drawEllipse(QRectF(1, 1, 74, 74))
+
+
+# Sections without a working backend are not shown at all; the ones shown
+# share the visible half ring equally.
+NAVIGATION_SECTIONS = (("workspace", "command", True), ("restoration", "restore", False),
+                       ("quality", "quality", False), ("matching", "matching", False),
+                       ("about", "info", True))
 
 
 class NavigationRail(QWidget):
     """Overlay a white wheel from the left edge without resizing the workspace."""
 
     page_requested = Signal(str)
-    ANGLES = (-75, -45, -15, 15, 45, 75)
+    SECTIONS = NAVIGATION_SECTIONS
 
     def __init__(self, clock: MotionClock, geometry: FingerprintGeometry):
         super().__init__()
@@ -229,9 +229,7 @@ class NavigationRail(QWidget):
         self.hub.installEventFilter(self)
         self.logo = self.hub.logo
         self.hub.toggled.connect(self.set_expanded)
-        for key, icon, enabled in (("workspace", "command", True), ("restoration", "restore", False),
-                                   ("quality", "quality", False), ("matching", "matching", False),
-                                   ("settings", "settings", True), ("about", "info", True)):
+        for key, icon, enabled in self.SECTIONS:
             button = NavigationButton(key, icon, enabled, self)
             self.buttons[key] = button
             self._group.addButton(button)
@@ -284,6 +282,10 @@ class NavigationRail(QWidget):
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setToolTip(TEXT[key] + (" · " + description if description else ""))
         button.setAccessibleDescription(description)
+        # The shares change with the number of sections: start from the home position.
+        self._finish_spin()
+        self._rotation = self._spin_target = 0.0
+        self._position_controls()
         button.update()
 
     def set_active_page(self, key: str) -> None:
@@ -338,10 +340,18 @@ class NavigationRail(QWidget):
         radius = (LAYOUT.navigation_inner_radius+outer)/2
         panel = LAYOUT.compact_navigation_width-2*LAYOUT.rail_margin
         self.hub.move(LAYOUT.rail_margin+round((panel-self.hub.width())/2), round(center.y()-38))
-        for angle, button in zip(self.ANGLES, self.buttons.values()):
+        shown = self.shown_buttons()
+        span = self.step_degrees
+        for button in self.buttons.values():
+            if button not in shown:
+                button.setVisible(False)
+                button.interactive = False
+                button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        for index, button in enumerate(shown):
+            angle = -90 + (index+.5)*span
             gap = LAYOUT.navigation_segment_gap/2
             sections = visible_wheel_sections(center, LAYOUT.navigation_inner_radius, outer,
-                                              angle+self._rotation, 15-gap)
+                                              angle+self._rotation, span/2-gap)
             path = QPainterPath()
             centers = []
             for section, heading in sections:
@@ -379,6 +389,15 @@ class NavigationRail(QWidget):
         target = (0 if step > 0 else -1) if index is None else (index+step) % len(available)
         available[target].setFocus(Qt.FocusReason.OtherFocusReason)
 
+    def shown_buttons(self) -> list[NavigationButton]:
+        """Only sections with a working backend appear on the wheel, in menu order."""
+        return [button for button in self.buttons.values() if button.isEnabled()]
+
+    @property
+    def step_degrees(self) -> float:
+        """One scroll step moves the ring by exactly one section."""
+        return 180/max(1, len(self.shown_buttons()))
+
     def _available_buttons(self) -> list[NavigationButton]:
         return sorted((button for button in self.buttons.values() if button.isEnabled()),
                       key=lambda button: button.visible_angle)
@@ -396,13 +415,13 @@ class NavigationRail(QWidget):
         self._advance_rotation(now)
         previous_target = self._spin_target if self._spinning else self._rotation
         remaining = (self._spin_delta*(1-self._spin_easing(now))) if self._spinning else 0.0
-        delta = remaining + steps*LAYOUT.navigation_step_degrees
+        delta = remaining + steps*self.step_degrees
         if abs(delta) > 360:
             direction = -1 if delta < 0 else 1
             delta = direction*(abs(delta) % 360 or 360)
         self._spin_from = self._rotation
         self._spin_delta = delta
-        self._spin_target = (previous_target+steps*LAYOUT.navigation_step_degrees) % 360
+        self._spin_target = (previous_target+steps*self.step_degrees) % 360
         self._spin_started = now
         self._spin_duration = duration
         self._spinning = True
@@ -563,12 +582,12 @@ class NavigationRail(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         for spread in range(DEPTH.shadow_spread, 0, -1):
-            painter.setBrush(color(COLORS.shadow, max(1, DEPTH.shadow_layer_alpha-1)))
+            painter.setBrush(color(COLORS.note_shadow, 6))
             painter.drawRoundedRect(rail.adjusted(-spread, -spread+2, spread, spread+2),
                                     LAYOUT.rail_radius+spread, LAYOUT.rail_radius+spread)
         gradient = QLinearGradient(rail.topLeft(), rail.bottomLeft())
-        gradient.setColorAt(0, color(COLORS.rail_top))
-        gradient.setColorAt(.55, color(COLORS.navy))
+        gradient.setColorAt(0, color(COLORS.stage_deep))
+        gradient.setColorAt(.55, color(COLORS.stage))
         gradient.setColorAt(1, color(COLORS.rail_bottom))
         painter.setBrush(QBrush(gradient))
         painter.drawRoundedRect(rail, LAYOUT.rail_radius, LAYOUT.rail_radius)
@@ -590,7 +609,10 @@ class NavigationRail(QWidget):
             painter.drawPath(wave)
         painter.restore()
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(color(COLORS.light_rim, 46), 1))
+        edge = QLinearGradient(rail.topLeft(), rail.bottomLeft())
+        edge.setColorAt(0, color(COLORS.brand_cyan, 110))
+        edge.setColorAt(1, color(COLORS.violet, 110))
+        painter.setPen(QPen(QBrush(edge), 1))
         painter.drawRoundedRect(rail.adjusted(.5, .5, -.5, -.5),
                                 LAYOUT.rail_radius, LAYOUT.rail_radius)
 
@@ -603,29 +625,37 @@ class NavigationRail(QWidget):
             radius = self._radius()
             painter.setOpacity(self._progress)
             shell = annular_sector(center, 0, radius, -90, 90)
+            # A soft cyan glow instead of a grey drop shadow, as light on the dark board.
             painter.setBrush(Qt.BrushStyle.NoBrush)
             for spread in range(DEPTH.shadow_spread, 0, -1):
-                painter.setPen(QPen(color(COLORS.shadow, DEPTH.shadow_layer_alpha), spread*2))
-                painter.drawPath(shell.translated(0, DEPTH.shadow_offset_y))
-            painter.setBrush(QBrush(material(shell.boundingRect(), COLORS.console_bottom)))
-            painter.setPen(QPen(color(COLORS.surface_border), 1))
+                painter.setPen(QPen(color(COLORS.brand_cyan, 5), spread*2.4))
+                painter.drawPath(shell)
+            body = QLinearGradient(shell.boundingRect().topLeft(), shell.boundingRect().bottomRight())
+            body.setColorAt(0, color(COLORS.stage_deep, 245))
+            body.setColorAt(1, color(COLORS.stage, 245))
+            painter.setBrush(QBrush(body))
+            painter.setPen(Qt.PenStyle.NoPen)
             painter.drawPath(shell)
-            # Concentric light rims and recessed tracks frame the six surfaces.
+            edge = QLinearGradient(shell.boundingRect().topLeft(), shell.boundingRect().bottomLeft())
+            edge.setColorAt(0, color(COLORS.brand_cyan))
+            edge.setColorAt(1, color(COLORS.violet))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            for inset, ink, width in ((2, COLORS.light_rim, 2),
-                                       (7, COLORS.surface_border, 1),
-                                       (LAYOUT.navigation_ring_width-2, COLORS.light_rim, 2)):
-                arc = QRectF(center.x()-radius+inset, center.y()-radius+inset,
-                             2*(radius-inset), 2*(radius-inset))
-                painter.setPen(QPen(color(ink), width))
-                painter.drawArc(arc, -90*16, 180*16)
+            painter.setPen(QPen(QBrush(edge), 1.5))
+            painter.drawPath(shell)
+            # A thin track just inside the rim, like a dial bezel.
+            inset = 6
+            arc = QRectF(center.x()-radius+inset, center.y()-radius+inset,
+                         2*(radius-inset), 2*(radius-inset))
+            painter.setPen(QPen(color(COLORS.grid_line, 22), 1, Qt.PenStyle.DashLine))
+            painter.drawArc(arc, -90*16, 180*16)
             inner = LAYOUT.navigation_inner_radius-5
             disc = QRectF(center.x()-inner, center.y()-inner, inner*2, inner*2)
-            painter.setPen(QPen(color(COLORS.surface_border), 1))
-            painter.setBrush(QBrush(material(disc, COLORS.header_bottom)))
+            hub = QLinearGradient(disc.topLeft(), disc.bottomRight())
+            hub.setColorAt(0, color(COLORS.stage))
+            hub.setColorAt(1, color(COLORS.stage_deep))
+            painter.setBrush(QBrush(hub))
+            painter.setPen(QPen(QBrush(edge), 1.2))
             painter.drawEllipse(disc)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(color(COLORS.light_rim), 2))
-            painter.drawEllipse(disc.adjusted(3, 3, -3, -3))
-            painter.setPen(QPen(color(COLORS.blue, 75), 1))
+            painter.setPen(QPen(color(COLORS.grid_line, 30), 1))
             painter.drawEllipse(center, 58, 58)

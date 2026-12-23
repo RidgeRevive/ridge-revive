@@ -233,6 +233,27 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(self.page.write_pdf(str(path), layout))
             self.assertEqual(path.read_bytes()[:5], b"%PDF-")
 
+    def test_finished_restoration_leads_step_by_step_to_the_next_sections(self):
+        self.verify_everything(ridges())
+        self.assertFalse(self.controls.results_button.isVisibleTo(self.controls))
+        self.controls.restore_button.click()
+        self.assertTrue(self.wait(lambda: not self.page.restoration_running))
+        self.assertTrue(self.controls.results_button.isVisibleTo(self.controls))
+        self.assertEqual(self.controls.note.text(), TEXT["guide_done"])
+        self.controls.results_button.click()
+        self.app.processEvents()
+        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["restoration"])
+        self.window.restoration_page.next_button.click()
+        self.app.processEvents()
+        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["quality"])
+        self.window.quality_page.next_button.click()
+        self.app.processEvents()
+        self.assertIs(self.window.pages.currentWidget(), self.window.page_registry["matching"])
+        # A new image clears the result and hides the shortcut again.
+        self.viewport.set_image(ridges(seed=1))
+        self.app.processEvents()
+        self.assertFalse(self.controls.results_button.isVisibleTo(self.controls))
+
     def test_result_for_a_replaced_source_is_discarded(self):
         self.verify_everything(ridges())
         self.controls.restore_button.click()
