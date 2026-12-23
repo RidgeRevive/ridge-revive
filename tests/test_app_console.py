@@ -154,6 +154,23 @@ class ConsoleTests(unittest.TestCase):
         self.assertFalse(self.controls.mask_button.isEnabled())
         self.assertFalse(self.controls.restore_button.isEnabled())
 
+    def test_note_guides_each_next_step_and_highlights_the_mask_button(self):
+        self.assertEqual(self.controls.note.text(), TEXT["guide_open"])
+        image = self.pixels()
+        self.controls.set_source(image, exclusion_mask=np.ones(image.shape, bool))
+        self.assertEqual(self.controls.note.text(), TEXT["guide_mask"])
+        self.assertTrue(self.controls.mask_button.property("primary"))
+        verified = np.zeros(image.shape, bool)
+        self.controls.set_source(image, exclusion_mask=verified)
+        self.select_damage(DamageType.CLEAN)
+        self.controls.set_prepared_request(self.request(image))
+        self.assertFalse(self.controls.mask_button.property("primary"))
+        self.assertEqual(self.controls.note.text(), TEXT["guide_labels"])
+        self.select_damage(DamageType.NOISE)
+        self.controls.set_prepared_request(self.request(image))
+        self.assertTrue(self.controls.restore_button.isEnabled())
+        self.assertEqual(self.controls.note.text(), TEXT["guide_ready"])
+
     def test_invalid_requests_and_changes_invalidate_preparation(self):
         self.select_damage(DamageType.NOISE)
         image = self.pixels()

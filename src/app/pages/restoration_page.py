@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from src.app.analysis_readout import label_summary
 from src.app.pages.quality_page import HeatmapView
+from src.app.widgets.compare_slider import CompareSlider
 from src.app.text import TEXT
 from src.app.theme import COLORS, LAYOUT, SPACE, TYPE
 from src.app.widgets.primitives import Card, action, label
@@ -29,7 +30,7 @@ ADDED_EXCLUDED = (214, 48, 49)
 DAMAGE_INK = (214, 48, 49)
 
 # View order of the tab row; the index is the stack index.
-VIEWS = ("original", "damage", "exclusions", "restored", "compare", "quality", "difference")
+VIEWS = ("original", "damage", "exclusions", "restored", "compare", "slider", "quality", "difference")
 
 
 @dataclass(frozen=True)
@@ -241,8 +242,9 @@ class RestorationPage(QWidget):
         self.quality_before_view = HeatmapView(TEXT["heatmap_before"])
         self.quality_after_view = HeatmapView(TEXT["heatmap_after"])
         self.difference_view = HeatmapView(TEXT["restoration_difference_caption"])
+        self.slider_view = CompareSlider()
         for widget in (self.original_view, self.damage_view, self.exclusions_view, self.restored_view,
-                       pair(self.before_view, self.after_view),
+                       pair(self.before_view, self.after_view), self.slider_view,
                        pair(self.quality_before_view, self.quality_after_view), self.difference_view):
             self.stack.addWidget(widget)
         self._legends = dict.fromkeys(VIEWS, "")
@@ -284,6 +286,7 @@ class RestorationPage(QWidget):
             self.summary = None
             for view in views:
                 view.set_overlay(None)
+            self.slider_view.set_images(None, None)
             return
         restoration = result.restoration
         request = restoration.request
@@ -322,6 +325,8 @@ class RestorationPage(QWidget):
         self.restored_view.set_overlay(_rgb(restoration.restored))
         self.before_view.set_overlay(_rgb(request.image))
         self.after_view.set_overlay(_rgb(restoration.restored))
+        self.slider_view.set_images(_rgb(request.image), _rgb(restoration.restored))
+        self._legends["slider"] = TEXT["slider_help"]
         self.difference_view.set_overlay(difference_overlay(restoration),
                                          TEXT["restoration_peak"].format(peak=summary.max_change))
         self.exclusions_view.set_overlay(exclusions_overlay(restoration))
