@@ -28,7 +28,7 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     """Bounded accelerated gradient descent on masked re-blur error."""
     mask = request.damage_mask
     assert mask is not None
-    sigma = _SIGMA[request.severity]
+    sigma = 0.8 if request.severity == Severity.MILD else _SIGMA[request.severity]
     # Match the default kernel size used by OpenCV for uint8 sources.
     radius = int(3 * sigma + 0.5)
     x, y, w, h = cv2.boundingRect(mask.astype(np.uint8))
@@ -53,6 +53,8 @@ def deblur(request: RestorationRequest) -> np.ndarray:
     trial = estimate.copy()
     # Early stopping limits amplification of quantization and mask errors.
     steps = 600 if request.severity == Severity.MODERATE else 650
+    if request.severity == Severity.MILD:
+        steps = 100
     if active.size > 65536:
         steps = 64
     for i in range(steps):
