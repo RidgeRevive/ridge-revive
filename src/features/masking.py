@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from src.common.contracts import Mask, RestorationResult
+from src.common.contracts import DamageType, Mask, RestorationResult, Severity
 
 
 @dataclass(frozen=True, eq=False)
@@ -64,6 +64,12 @@ def prepare_masks(
         eligible = result.matching_mask()
     except ValueError:
         eligible = np.zeros(result.request.image.shape, dtype=bool)
+    # Keep localized deblur estimates out of both feature sets. Quality
+    # scoring can still measure changes inside the restored region.
+    request = result.request
+    if (request.damage_type == DamageType.BLUR and request.damage_mask is not None
+            and request.severity in (Severity.MODERATE, Severity.SEVERE)):
+        eligible = eligible & ~request.damage_mask
     centers = eligible if radius == 0 else valid_centers(eligible, radius)
     eligible.setflags(write=False)
     centers.setflags(write=False)

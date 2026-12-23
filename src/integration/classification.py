@@ -339,8 +339,17 @@ class RestorationPlan:
 
 def describe_restoration(request: RestorationRequest) -> RestorationPlan:
     """Ask the restoration module which policy it would run; implement none here."""
+    from src.common.contracts import DamageType, Severity
     from src.restoration.strategy import select_strategy
 
+    from src.restoration.ridge_reconstruction import can_deblur, likely_missing
+    if likely_missing(request):
+        return RestorationPlan("flat_gap", (), False)
+    if can_deblur(request):
+        return RestorationPlan("deblur", (), True)
+    if (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
+            and request.damage_mask is not None and request.damage_mask.all()):
+        return RestorationPlan("none", (), False)
     policy = select_strategy(request)
     if policy is None:
         return RestorationPlan("none", (), False)

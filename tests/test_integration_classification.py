@@ -313,6 +313,7 @@ class RestorationPlanTests(unittest.TestCase):
 
     def test_plan_comes_from_the_restoration_strategy(self):
         self.assertEqual(self.plan(DamageType.NOISE, Severity.MODERATE).method, "noise")
+        self.assertEqual(self.plan(DamageType.BLUR, Severity.MODERATE).method, "blur")
         self.assertEqual(self.plan(DamageType.BLUR, Severity.SEVERE).method, "blur")
         self.assertEqual(self.plan(DamageType.LOW_CONTRAST, Severity.MILD).method, "contrast")
         for kind, severity in ((DamageType.CLEAN, Severity.NONE), (DamageType.SCRATCH, Severity.MILD),

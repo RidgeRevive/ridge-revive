@@ -6,10 +6,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, RestorationResult
+from src.common.contracts import DamageType, Gray, Mask, RestorationRequest, RestorationResult, Severity
 from src.preprocessing.segmentation import segment_foreground
 from src.restoration.fine_blur import sharpen_fine_blur, use_fine_blur
 from src.restoration.morphology import refine_foreground
+from src.restoration.ridge_reconstruction import can_deblur, deblur, likely_missing
 from src.restoration.strategy import select_strategy
 
 
@@ -230,6 +231,16 @@ class AdaptiveRestorer:
             scope &= request.damage_mask
         target = scope.copy()
         if not target.any():
+            return unchanged()
+
+        if likely_missing(request):
+            return RestorationResult(request, image, excluded | scope)
+        if can_deblur(request):
+            return RestorationResult(request, deblur(request), excluded)
+
+        if (request.damage_type == DamageType.BLUR and request.severity == Severity.SEVERE
+                and request.damage_mask is not None and request.damage_mask.all()):
+            # No safe context for localized deconvolution.
             return unchanged()
 
         # A standard deviation of two gray levels can already be meaningful

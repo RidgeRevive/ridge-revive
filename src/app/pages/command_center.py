@@ -477,9 +477,9 @@ class CommandCenter(QWidget):
         self._refresh_detection()
 
     @staticmethod
-    def _method_text(damage: DamageType, severity: Severity) -> str:
+    def _method_text(damage: DamageType, severity: Severity, request=None) -> str:
         """Ask the restoration module which policy it would run for these labels."""
-        probe = RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
+        probe = request or RestorationRequest(np.zeros((1, 1), np.uint8), damage, severity, None, np.ones((1, 1), bool))
         try:
             from src.restoration.adaptive_restorer import learned_model_name
             if learned_model_name(probe) is not None:
@@ -491,6 +491,8 @@ class CommandCenter(QWidget):
             plan = describe_restoration(probe)
         except Exception:
             return "—"
+        if plan.method == "flat_gap":
+            return TEXT["method_flat_gap"]
         if not plan.edits_pixels:
             return TEXT["method_none_clean" if damage == DamageType.CLEAN else "method_none_exclude"]
         if damage == DamageType.BLUR and severity == Severity.SEVERE:
@@ -517,7 +519,7 @@ class CommandCenter(QWidget):
         loaded = self.viewport_panel.viewport.image_loaded
         values = {}
         if damage is not None and severity is not None:
-            values["method"] = self._method_text(damage, severity)
+            values["method"] = self._method_text(damage, severity, self._prepared[0] if self._prepared else None)
         if damage is None or severity is None:
             controls.set_detection({}, "")
             return
@@ -578,10 +580,16 @@ class CommandCenter(QWidget):
         if shown is None and prediction is not None and not self.prediction_overridden:
             shown = prediction.damage_mask
         dialog = MaskEditorDialog(viewport.original_image, viewport.exclusion_mask, shown,
+                                  source_path=getattr(viewport, "source_path", None),
                                   damage_needed=damage in (DamageType.SCRATCH, DamageType.PARTIAL_MISSING),
                                   parent=self.window())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if dialog.dataset_blur and dialog.damage_mask is not None:
+            self.controls.set_mode(MODE_MANUAL)
+            self.controls.damage.setCurrentIndex(self.controls.damage.findData(DamageType.BLUR))
+            level = Severity(dialog.dataset_blur)
+            self.controls.severity.setCurrentIndex(self.controls.severity.findData(level))
         self.apply_masks(dialog.exclusion_mask, dialog.damage_mask)
 
     def apply_masks(self, exclusion_mask: np.ndarray, damage_mask: np.ndarray | None) -> None:

@@ -222,6 +222,10 @@ class RestorationControls(Card):
         notes.setSpacing(SPACE.lg)
         self.note = label("", size=TYPE.caption, bold=True)
         self.note.setWordWrap(True)
+        self.quick_button = action("Preview", primary=True, enabled=False)
+        self.quick_button.setToolTip("One-click preview for the 96 × 103 teaching dataset. No mask required.")
+        self.quick_button.clicked.connect(self._quick_preview)
+        notes.addWidget(self.quick_button)
         notes.addWidget(self.note, 1)
         self.summary = label(TEXT["focus_summary_pending"], size=TYPE.caption, bold=True)
         self.summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -466,6 +470,7 @@ class RestorationControls(Card):
         self.severity.setEnabled(not self._busy and self.damage.currentData() != DamageType.CLEAN)
         for button in self.damage_buttons.values():
             button.setEnabled(not self._busy)
+        self.quick_button.setEnabled(source and not self._busy)
         self.mask_button.setEnabled(source and not self._busy and self._mask_editor is not None)
         mask_reason = ("console_busy" if self._busy else "console_source_pending" if not source
                        else "console_editor_pending" if self._mask_editor is None else "mask_edit")
@@ -507,6 +512,13 @@ class RestorationControls(Card):
         if self._mode == MODE_MANUAL and self.damage.currentData() == DamageType.CLEAN:
             return "guide_labels"
         return "guide_ready"
+
+    def _quick_preview(self):
+        if self._source_image is not None and not self._busy:
+            from src.app.widgets.quick_preview import QuickPreview
+            dialog = QuickPreview(self._source_image, self.window())
+            dialog.exec()
+            dialog.deleteLater()
 
     def _edit_mask(self) -> None:
         if self.mask_button.isEnabled() and self._mask_editor is not None:

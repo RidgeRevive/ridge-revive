@@ -87,6 +87,26 @@ def _rgb(gray: np.ndarray) -> np.ndarray:
     return np.repeat(np.asarray(gray, np.uint8)[:, :, None], 3, axis=2)
 
 
+def method_description(request):
+    """Describe the selected policy and show mask size separately from pixel changes."""
+    from src.integration.classification import describe_restoration
+
+    if request.damage_type.value != "blur":
+        return TEXT["restoration_method_" + request.damage_type.value]
+    method = describe_restoration(request).method
+    if method == "flat_gap":
+        return "No edits. A flat region may be missing. Check Partially missing."
+    if method == "none":
+        return "No edits. A localized blur mask needs surrounding pixels."
+    if request.damage_mask is None:
+        return "Blur sharpening · No local mask. Use Edit mask to select the blurred region."
+    count = int(request.damage_mask.sum())
+    if method == "deblur":
+        return (f"Local Gaussian deblur · {count:,} masked pixels. "
+                "Estimated detail in the selected region is excluded from feature extraction.")
+    return f"Blur sharpening · {count:,} masked pixels. Local Gaussian deblur was not used."
+
+
 def difference_overlay(restoration: RestorationResult) -> np.ndarray:
     """|restored - original| on an inferno scale; unchanged pixels stay black."""
     difference = np.abs(restoration.restored.astype(np.int16) - restoration.request.image.astype(np.int16))
@@ -338,7 +358,7 @@ class RestorationPage(QWidget):
         elif unrecoverable:
             self.method.setText(TEXT["restoration_method_blur_unrecoverable"])
         else:
-            self.method.setText(TEXT["restoration_method_" + request.damage_type.value])
+            self.method.setText(method_description(request))
 
         def share(count: int) -> str:
             return f"{count:,} ({count/summary.total*100:.1f}%)"
