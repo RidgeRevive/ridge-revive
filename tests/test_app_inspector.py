@@ -150,6 +150,63 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(self.viewport.detail_region, QRect(0, 0, 11, 7))
         self.assert_crop_matches_source()
 
+    def drag(self, start, end, button=Qt.MouseButton.LeftButton):
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        none = Qt.MouseButton.NoButton
+        for kind, point, held in ((QEvent.Type.MouseButtonPress, start, button),
+                                  (QEvent.Type.MouseMove, (start+end)/2, button),
+                                  (QEvent.Type.MouseMove, end, button),
+                                  (QEvent.Type.MouseButtonRelease, end, none)):
+            QApplication.sendEvent(self.viewport, QMouseEvent(
+                kind, point, self.viewport.mapToGlobal(point), none if kind == QEvent.Type.MouseMove else button,
+                held, Qt.KeyboardModifier.NoModifier))
+        self.app.processEvents()
+
+    def test_close_up_region_is_drawn_resized_and_moved_with_the_mouse(self):
+        self.set_source(self.source((160, 240)))
+        # Drag on the image: a new region from the press to the release point.
+        self.drag(self.display_point(20.5, 30.5), self.display_point(80.5, 70.5))
+        self.assertEqual(self.viewport.detail_region, QRect(20, 30, 61, 41))
+        self.assert_crop_matches_source()
+        # Drag the bottom-right corner: only that corner moves.
+        frame = self.viewport.detail_display_rect()
+        self.assertEqual(self.viewport.detail_handle_at(frame.bottomRight()), "br")
+        self.drag(frame.bottomRight(), self.display_point(120.5, 100.5))
+        self.assertEqual(self.viewport.detail_region, QRect(20, 30, 101, 71))
+        # Edge midpoints are handles too.
+        frame = self.viewport.detail_display_rect()
+        left_mid = QPointF(frame.left(), frame.center().y())
+        self.assertEqual(self.viewport.detail_handle_at(left_mid), "l")
+        # Drag the inside: the region moves with the same size, kept inside the image.
+        frame = self.viewport.detail_display_rect()
+        self.assertEqual(self.viewport.detail_handle_at(frame.center()), "move")
+        self.drag(frame.center(), frame.center() + QPointF(100000, 0))
+        region = self.viewport.detail_region
+        self.assertEqual(region.size().toTuple(), (101, 71))
+        self.assertEqual(region.right(), 239)
+        # A click centers the region on the clicked pixel and keeps the chosen size.
+        QTest.mouseClick(self.viewport, Qt.MouseButton.LeftButton, pos=self.display_point(60.5, 80.5).toPoint())
+        self.app.processEvents()
+        self.assertEqual(self.viewport.detail_region.size().toTuple(), (101, 71))
+        self.assertTrue(self.viewport.detail_region.contains(QPoint(60, 80)))
+        # A tiny drag still gives a usable region.
+        self.drag(self.display_point(5.2, 5.2), self.display_point(6.8, 6.8))
+        self.assertGreaterEqual(min(self.viewport.detail_region.size().toTuple()), 4)
+        self.assert_crop_matches_source()
+
+    def test_right_button_pans_a_magnified_image_without_moving_the_region(self):
+        self.set_source(self.source((160, 240)))
+        self.viewport.set_zoom(3)
+        self.app.processEvents()
+        region = QRect(self.viewport.detail_region)
+        before = self.viewport.source_point(self.viewport.view_rect().center())
+        start = self.viewport.view_rect().center()
+        self.drag(start, start + QPointF(-60, 0), Qt.MouseButton.RightButton)
+        after = self.viewport.source_point(self.viewport.view_rect().center())
+        self.assertGreater(after.x(), before.x())
+        self.assertEqual(self.viewport.detail_region, region)
+
     def test_real_click_and_center_button_share_existing_source_mapping(self):
         self.set_source(self.source((160, 240)))
         point = self.display_point(58.5, 101.5).toPoint()

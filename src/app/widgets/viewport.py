@@ -20,6 +20,14 @@ from src.app.widgets.primitives import Card, action, label
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_PIXELS = 16_000_000
 MAX_SIDE = 8192
+DETAIL_HANDLE = 7.0  # Display pixels within which an edge or corner handle is grabbed.
+DETAIL_MIN_SIZE = 4  # Smallest close-up region, in source pixels.
+CLICK_SLOP = 3.0     # A press that moves less than this is a click.
+_HANDLE_CURSORS = {"tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiagCursor,
+                   "tr": Qt.CursorShape.SizeBDiagCursor, "bl": Qt.CursorShape.SizeBDiagCursor,
+                   "l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor,
+                   "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
+                   "move": Qt.CursorShape.SizeAllCursor}
 
 
 class PreviewSignals(QObject):
@@ -123,6 +131,9 @@ class BiometricViewport(QWidget):
         self._hover_position: QPointF | None = None
         self._hover_sample: tuple[int, int, int] | None = None
         self._detail_region = QRect()
+        # (mode, press position, source anchor, region at press) while the
+        # close-up region is drawn, moved or resized with the left button.
+        self._region_drag: tuple[str, QPointF, QPointF, QRect] | None = None
         self.drop_active = False
         self.setMinimumSize(LAYOUT.viewport_min_width, LAYOUT.viewport_min_height)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -189,7 +200,10 @@ class BiometricViewport(QWidget):
 
     def _region_around(self, x: int, y: int) -> QRect:
         height, width = self.original_image.shape
-        rw, rh = min(width, LAYOUT.detail_region_size), min(height, LAYOUT.detail_region_size)
+        # A click keeps the size the user chose; a new image starts at the default.
+        size = self._detail_region.size() if not self._detail_region.isEmpty() else None
+        rw = min(width, size.width() if size else LAYOUT.detail_region_size)
+        rh = min(height, size.height() if size else LAYOUT.detail_region_size)
         return QRect(max(0, min(width-rw, x-rw//2)), max(0, min(height-rh, y-rh//2)), rw, rh)
 
     def select_detail_at(self, point: QPointF) -> bool:
@@ -202,6 +216,65 @@ class BiometricViewport(QWidget):
             self.detail_selected.emit(self.detail_region)
             self.update()
         return True
+
+    def set_detail_region(self, region: QRect) -> bool:
+        """Select a close-up region in source pixels, kept inside the image."""
+        if not self.image_loaded:
+            return False
+        height, width = self.original_image.shape
+        rw = max(min(width, DETAIL_MIN_SIZE), min(width, region.width()))
+        rh = max(min(height, DETAIL_MIN_SIZE), min(height, region.height()))
+        bounded = QRect(max(0, min(width-rw, region.x())), max(0, min(height-rh, region.y())), rw, rh)
+        if bounded != self._detail_region:
+            self._detail_region = bounded
+            self.detail_selected.emit(self.detail_region)
+            self.update()
+        return True
+
+    def _source_unclamped(self, point: QPointF) -> QPointF:
+        target = self.image_rect()
+        return QPointF((point.x()-target.x()) * self.display_image.width()/target.width(),
+                       (point.y()-target.y()) * self.display_image.height()/target.height())
+
+    def detail_handle_at(self, point: QPointF) -> str | None:
+        """Which part of the close-up frame is under ``point``: a corner, an edge or the inside."""
+        rect = self.detail_display_rect()
+        if rect.isEmpty():
+            return None
+        tol = DETAIL_HANDLE
+        if not rect.adjusted(-tol, -tol, tol, tol).contains(point):
+            return None
+        near_l, near_r = abs(point.x()-rect.left()) <= tol, abs(point.x()-rect.right()) <= tol
+        near_t, near_b = abs(point.y()-rect.top()) <= tol, abs(point.y()-rect.bottom()) <= tol
+        vertical = ("t" if near_t else "") + ("b" if near_b and not near_t else "")
+        horizontal = ("l" if near_l else "") + ("r" if near_r and not near_l else "")
+        if vertical or horizontal:
+            return vertical + horizontal
+        return "move"
+
+    def _drag_region(self, point: QPointF) -> None:
+        mode, _, anchor, start = self._region_drag
+        source = self._source_unclamped(point)
+        left, top = float(start.x()), float(start.y())
+        right, bottom = left + start.width(), top + start.height()
+        if mode == "new":
+            left, right = sorted((anchor.x(), source.x()))
+            top, bottom = sorted((anchor.y(), source.y()))
+        elif mode == "move":
+            dx, dy = round(source.x()-anchor.x()), round(source.y()-anchor.y())
+            self.set_detail_region(start.translated(dx, dy))
+            return
+        else:
+            left = source.x() if "l" in mode else left
+            right = source.x() if "r" in mode else right
+            top = source.y() if "t" in mode else top
+            bottom = source.y() if "b" in mode else bottom
+            left, right = sorted((left, right))
+            top, bottom = sorted((top, bottom))
+        height, width = self.original_image.shape
+        left, top = max(0, int(np.floor(left))), max(0, int(np.floor(top)))
+        right, bottom = min(width, int(np.ceil(right))), min(height, int(np.ceil(bottom)))
+        self.set_detail_region(QRect(left, top, right-left, bottom-top))
 
     def detail_display_rect(self) -> QRectF:
         if not self.image_loaded or self._detail_region.isEmpty():
@@ -312,8 +385,18 @@ class BiometricViewport(QWidget):
         self._center = QPointF(*coordinates)
 
     def _refresh_cursor(self) -> None:
-        cursor = (Qt.CursorShape.ClosedHandCursor if self._drag_position is not None else
-                  Qt.CursorShape.OpenHandCursor if self.can_pan else Qt.CursorShape.ArrowCursor)
+        hover = self._hover_position
+        handle = self._region_drag[0] if self._region_drag is not None else (
+            self.detail_handle_at(hover) if hover is not None and self.image_loaded else None)
+        if self._drag_position is not None:
+            cursor = Qt.CursorShape.ClosedHandCursor
+        elif handle in _HANDLE_CURSORS:
+            cursor = _HANDLE_CURSORS[handle]
+        elif handle == "new" or (hover is not None and self.image_loaded
+                                 and self.source_point(hover) is not None):
+            cursor = Qt.CursorShape.CrossCursor
+        else:
+            cursor = Qt.CursorShape.ArrowCursor
         self.setCursor(cursor)
 
     def _notify_view_change(self) -> None:
@@ -406,9 +489,18 @@ class BiometricViewport(QWidget):
     def mousePressEvent(self, event):
         self._hover_position = QPointF(event.position())
         self._update_hover_sample()
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.select_detail_at(event.position())
-        if (event.button() == Qt.MouseButton.LeftButton and self.can_pan
+        position = QPointF(event.position())
+        if event.button() == Qt.MouseButton.LeftButton and self.image_loaded:
+            # Left button: draw a new close-up region, or move / resize the current one.
+            handle = self.detail_handle_at(position)
+            if handle is not None or self.source_point(position) is not None:
+                self._region_drag = (handle or "new", position, self._source_unclamped(position),
+                                     QRect(self._detail_region))
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                event.accept()
+                return
+        # Right or middle button pans a magnified image.
+        if (event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) and self.can_pan
                 and self.source_point(event.position()) is not None):
             self._drag_position = QPointF(event.position())
             self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -419,8 +511,17 @@ class BiometricViewport(QWidget):
 
     def mouseMoveEvent(self, event):
         self._hover_position = QPointF(event.position())
-        if self._drag_position is not None:
+        if self._region_drag is not None:
             if event.buttons() & Qt.MouseButton.LeftButton:
+                moved = event.position()-self._region_drag[1]
+                if self._region_drag[0] != "new" or abs(moved.x())+abs(moved.y()) >= CLICK_SLOP:
+                    self._drag_region(QPointF(event.position()))
+                self._update_hover_sample()
+                event.accept()
+                return
+            self._region_drag = None
+        if self._drag_position is not None:
+            if event.buttons() & (Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton):
                 delta = event.position()-self._drag_position
                 self._drag_position = QPointF(event.position())
                 self.pan_by(delta)
@@ -430,12 +531,22 @@ class BiometricViewport(QWidget):
             self._drag_position = None
             self._refresh_cursor()
         self._update_hover_sample()
+        self._refresh_cursor()  # Resize, move or draw cursor for what is under the pointer.
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         self._hover_position = QPointF(event.position())
         self._update_hover_sample()
-        if event.button() == Qt.MouseButton.LeftButton and self._drag_position is not None:
+        if event.button() == Qt.MouseButton.LeftButton and self._region_drag is not None:
+            mode, pressed = self._region_drag[0], self._region_drag[1]
+            moved = event.position()-pressed
+            self._region_drag = None
+            if mode in ("new", "move") and abs(moved.x())+abs(moved.y()) < CLICK_SLOP:
+                self.select_detail_at(event.position())  # A click centers the region, same size.
+            self._refresh_cursor()
+            event.accept()
+            return
+        if event.button() != Qt.MouseButton.LeftButton and self._drag_position is not None:
             self._drag_position = None
             self._refresh_cursor()
             event.accept()
@@ -553,7 +664,16 @@ class BiometricViewport(QWidget):
             painter.drawRect(self.detail_display_rect())
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(color(COLORS.blue), 1.5, Qt.PenStyle.DashLine))
-            painter.drawRect(self.detail_display_rect())
+            frame = self.detail_display_rect()
+            painter.drawRect(frame)
+            # Grab handles on the corners and edge midpoints for resizing.
+            painter.setPen(QPen(color(COLORS.blue), 1.2))
+            painter.setBrush(color(COLORS.light_rim))
+            half = 3.5
+            for x in (frame.left(), frame.center().x(), frame.right()):
+                for y in (frame.top(), frame.center().y(), frame.bottom()):
+                    if (x, y) != (frame.center().x(), frame.center().y()):
+                        painter.drawRect(QRectF(x-half, y-half, 2*half, 2*half))
         painter.setClipping(False)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)

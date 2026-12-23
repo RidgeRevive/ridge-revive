@@ -222,6 +222,9 @@ class WorkflowTests(unittest.TestCase):
                                       np.repeat(image[~restoration.exclusion_mask][:, None], 3, axis=1))
         page.tabs["restoration_tab_difference"].click()
         self.assertTrue(page.difference_view.isVisible())
+        page.tabs["restoration_tab_slider"].click()
+        self.assertTrue(page.slider_view.isVisible() and page.slider_view.has_images)
+        self.assertEqual(page.legend.text(), TEXT["slider_help"])
         # A new source empties the page instead of showing an old result.
         self.viewport.set_image(ridges(seed=2))
         self.app.processEvents()
